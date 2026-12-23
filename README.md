@@ -24,6 +24,7 @@
 
 - [clarify](.agents/skills/clarify/SKILL.md) помогает решить один открытый вопрос.
 - [walk](.agents/skills/walk/SKILL.md) разбирает готовый список по одному пункту.
+- [code-review](.agents/skills/code-review/SKILL.md) проверяет указанные изменения на соответствие требованиям, корректность и качество кода.
 - [delegate](.agents/skills/delegate/SKILL.md) передаёт поручение через OpenCode CLI или Codex CLI и проверяет результат.
 - [repro](.agents/skills/repro/SKILL.md) проверяет сценарий в настоящем браузере.
 - [close-session](.agents/skills/close-session/SKILL.md) сохраняет контекст прерываемого диалога, [open-session](.agents/skills/open-session/SKILL.md) восстанавливает его. Их можно использовать вне задач. Для обычной работы по тикетам handoff не требуется.
