@@ -26,6 +26,7 @@
 ## Дополнительные инструменты
 
 - [clarify](.agents/skills/clarify/SKILL.md) помогает решить один открытый вопрос.
+- [friction](.agents/skills/friction/SKILL.md) записывает замечание для будущего разбора в `~/.agents/friction.jsonl`. Пример вызова — `/friction Ожидал от navigate план следующей задачи, получил только её название`.
 - [walk](.agents/skills/walk/SKILL.md) разбирает готовый список по одному пункту.
 - [code-review](.agents/skills/code-review/SKILL.md) проверяет указанные изменения на соответствие требованиям, корректность и качество кода.
 - [delegate](.agents/skills/delegate/SKILL.md) передаёт поручение через OpenCode CLI или Codex CLI и проверяет результат.

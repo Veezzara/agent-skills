@@ -1,0 +1,5 @@
+interface:
+  display_name: "Friction"
+  short_description: "Записать замечание о работе агента для разбора позже"
+policy:
+  allow_implicit_invocation: false
