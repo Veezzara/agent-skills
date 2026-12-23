@@ -24,14 +24,18 @@
 
 - [clarify](.agents/skills/clarify/SKILL.md) помогает решить один открытый вопрос.
 - [walk](.agents/skills/walk/SKILL.md) разбирает готовый список по одному пункту.
-- [delegate](.agents/skills/delegate/SKILL.md) передаёт поручение в dsh Web и проверяет результат.
+- [delegate](.agents/skills/delegate/SKILL.md) передаёт поручение через OpenCode CLI или Codex CLI и проверяет результат.
 - [repro](.agents/skills/repro/SKILL.md) проверяет сценарий в настоящем браузере.
 - [close-session](.agents/skills/close-session/SKILL.md) сохраняет контекст прерываемого диалога, [open-session](.agents/skills/open-session/SKILL.md) восстанавливает его. Их можно использовать вне задач. Для обычной работы по тикетам handoff не требуется.
 
 ## Подключение
 
-Создай в `~/.agents/skills/` симлинки на каталоги из `.agents/skills/` этого репозитория. Проверь одноимённые локальные версии проекта. Для полного процесса подключи вместе `start`, `clarify`, `backlog`, `navigate`, `walk`, `slice` и `next-ticket`.
+Из корня репозитория запусти `./install.sh`, чтобы создать симлинки на скиллы в `~/.agents/skills/`. Команда `./install.sh --dry-run` покажет план установки без записи. Параметр `--target КАТАЛОГ` задаёт другой каталог для ссылок.
 
-Для `delegate` нужны Node.js 24 и запущенный dsh Web. При установке выполни в этом репозитории `npm ci --ignore-scripts --prefix .agents/skills/delegate`. Вызывай скрипт из корня рабочего проекта.
+При повторном запуске установщик пропускает корректные ссылки. Если имя занято другим файлом, каталогом или ссылкой, установщик сообщает о конфликте и завершает проверку до создания ссылок.
+
+Для `delegate` нужны Node.js 24 и хотя бы один доступный харнесс. Из корня рабочего проекта проверь доступность через `node ~/.agents/skills/delegate/scripts/harness.mjs list`. При нескольких доступных вариантах `delegate` запрашивает выбор, если пользователь ещё не указал харнесс.
+
+Общий CLI доступен напрямую через `node /путь/к/agent-skills/tools/harness/cli.mjs list`. Скилл `delegate` вызывает этот CLI через обёртку в `scripts/harness.mjs`, поэтому при установке сохраняй связь с репозиторием через симлинк.
 
 Идеи коротких сессий и последовательного уточнения вдохновлены [скиллами Мэтта Покока](https://github.com/mattpocock/skills).
