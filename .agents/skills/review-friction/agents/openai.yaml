@@ -1,0 +1,3 @@
+interface:
+  display_name: "Review Friction"
+  short_description: "Разобрать журнал friction и согласовать исправления"

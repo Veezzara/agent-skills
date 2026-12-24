@@ -23,6 +23,7 @@
 
 - [clarify](.agents/skills/clarify/SKILL.md) можно вызвать отдельно для интервью по идее или плану без создания задачи.
 - [friction](.agents/skills/friction/SKILL.md) записывает замечание для будущего разбора в `~/.agents/friction.jsonl`. Пример вызова — `/friction Ожидал от navigate план следующей задачи, получил только её название`.
+- [review-friction](.agents/skills/review-friction/SKILL.md) разбирает журнал и предлагает исправления. Правки, коммит, пуш и очистка закрытых записей выполняются по прямой просьбе.
 - [walk](.agents/skills/walk/SKILL.md) разбирает готовый список по одному пункту.
 - [code-review](.agents/skills/code-review/SKILL.md) проверяет указанные изменения на соответствие требованиям, корректность и качество кода.
 - [delegate](.agents/skills/delegate/SKILL.md) передаёт поручение через OpenCode CLI или Codex CLI и проверяет результат.
