@@ -1,0 +1,116 @@
+import { spawnSync } from "node:child_process";
+import {
+  closeSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+
+/**
+ * @typedef {object} ExecutorRun
+ * @property {string} runId
+ * @property {string} harness
+ * @property {string} [sessionId] Появляется при получении события с ID сессии.
+ * @property {"success"|"blocked"|"error"} [outcome] Отсутствует, пока исход неизвестен.
+ * @property {string} [result] Итоговый ответ или причина остановки.
+ */
+
+/**
+ * @typedef {object} TicketState
+ * @property {string} id
+ * @property {string} status
+ * @property {string[]} blockedBy
+ * @property {string} [startedAt] Время назначения первого исполнителя.
+ * @property {{branch: string, path: string}} [workspace] Создаётся перед назначением.
+ * @property {ExecutorRun[]} [runs] История с момента первого запуска.
+ * @property {{reason: string, resumeStatus: string}} [block] Только при блокировке.
+ */
+
+/**
+ * @typedef {object} Ticket
+ * @property {TicketState} state Содержимое JSON.
+ * @property {string} path Путь к JSON.
+ * @property {string} title Заголовок H1.
+ * @property {string} card Полный текст Markdown.
+ */
+
+export async function withPlanLock(directory, work) {
+  const fd = openSync(directory, "r");
+  try {
+    // flock получает дескриптор каталога под номером 3. Родитель удерживает
+    // блокировку до завершения work, даже когда JSON заменяется через rename.
+    const lock = spawnSync("flock", ["-xn", "3"], {
+      stdio: ["ignore", "ignore", "inherit", fd],
+    });
+    if (lock.error) throw lock.error;
+    if (lock.status === 1) return { status: "busy" };
+    if (lock.status !== 0) throw Error("Не удалось заблокировать план");
+    return await work();
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function readRegularFile(path) {
+  if (!lstatSync(path).isFile()) throw Error("Ожидался обычный файл " + path);
+  return readFileSync(path, "utf8");
+}
+
+function findTicketPairs(directory) {
+  const files = new Set(readdirSync(directory));
+  const pairs = [];
+  for (const name of files) {
+    if (!name.endsWith(".md") && !name.endsWith(".json")) continue;
+
+    const base = name.slice(0, name.lastIndexOf("."));
+    const partner = base + (name.endsWith(".md") ? ".json" : ".md");
+    if (!files.has(partner)) {
+      throw Error("Неполная пара для " + name + ". Отсутствует " + partner);
+    }
+    if (name.endsWith(".json")) {
+      pairs.push({ path: join(directory, name), cardPath: join(directory, partner) });
+    }
+  }
+  return pairs;
+}
+
+/** @returns {Ticket} */
+function readTicket({ path, cardPath }) {
+  const state = JSON.parse(readRegularFile(path));
+  const { id, status, blockedBy, runs = [] } = state;
+  if (typeof id !== "string" || !id.trim() || !status ||
+      !Array.isArray(blockedBy) || !Array.isArray(runs)) {
+    throw Error("Некорректный тикет " + path);
+  }
+
+  const card = readRegularFile(cardPath);
+  const title = card.match(/^#[ \t]+(.+)$/m)?.[1].trim();
+  if (!title) throw Error("Нет H1 для " + id);
+  return { state, path, title, card };
+}
+
+/** @returns {Map<string, Ticket>} */
+export function readPlan(directory) {
+  const tickets = new Map();
+  for (const pair of findTicketPairs(directory)) {
+    const ticket = readTicket(pair);
+    const { id } = ticket.state;
+    if (tickets.has(id)) throw Error("Некорректный тикет " + ticket.path);
+    tickets.set(id, ticket);
+  }
+  return tickets;
+}
+
+/** @param {Ticket} ticket */
+export function saveTicketState({ state, path }) {
+  const temporaryPath = path + "." + process.pid + ".tmp";
+  writeFileSync(temporaryPath, JSON.stringify(state, null, 2) + "\n", {
+    flag: "wx",
+    mode: lstatSync(path).mode,
+  });
+  renameSync(temporaryPath, path);
+}
