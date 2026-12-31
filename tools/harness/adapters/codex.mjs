@@ -11,4 +11,21 @@ export default {
     if (session) args.push(session);
     return [...args, "--", prompt];
   },
+
+  /** @returns {import("./index.mjs").HarnessEvent} */
+  parseEvent(event) {
+    const result = { sessionId: event.thread_id };
+    if (event.type === "error" || event.type === "turn.failed") {
+      result.failure = event.error?.message || event.error?.data?.message ||
+        event.message || "Сбой сессии";
+    }
+    const { item } = event;
+    if (event.type === "item.completed" &&
+        item?.type === "agent_message" &&
+        item.phase === "final_answer") {
+      result.text = item.text;
+    }
+    if (event.type === "turn.completed") result.complete = true;
+    return result;
+  },
 };

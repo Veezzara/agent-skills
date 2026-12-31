@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { createInterface } from "node:readline";
+import { readHarnessEvents } from "../harness/events.mjs";
 import { fileURLToPath } from "node:url";
 
 const harnessCli = fileURLToPath(new URL("../harness/cli.mjs", import.meta.url));
@@ -32,49 +32,6 @@ export function buildExecutorPrompt(planDirectory, { state, title, card }) {
 ${card}
 
 ${buildSpecSection(planDirectory, card)}`;
-}
-
-function collectCodexEvent(event, response) {
-  const { item } = event;
-  if (event.type === "item.completed" &&
-      item?.type === "agent_message" &&
-      item.phase === "final_answer") {
-    response.text = item.text;
-  }
-  if (event.type === "turn.completed") response.complete = Boolean(response.text);
-}
-
-function collectOpenCodeEvent(event, response) {
-  if (event.type === "text") response.text = event.part?.text;
-  if (event.type !== "step_finish") return;
-
-  // После вызова инструмента следующий шаг должен дать собственный ответ.
-  response.complete = event.part?.reason === "stop" && Boolean(response.text);
-  if (!response.complete) response.text = undefined;
-}
-
-async function readHarnessEvents(stdout, run) {
-  const response = { complete: false, text: undefined, failure: undefined };
-  const collectEvent = run.harness === "codex" ? collectCodexEvent : collectOpenCodeEvent;
-
-  for await (const line of createInterface({ input: stdout })) {
-    let event;
-    try {
-      event = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!event) continue;
-
-    if (event.type === "error" || event.type === "turn.failed") {
-      response.failure = event.error?.message || event.error?.data?.message ||
-        event.message || "Сбой сессии";
-    }
-    const sessionId = event.thread_id ?? event.sessionID;
-    if (sessionId) run.sessionId = sessionId;
-    collectEvent(event, response);
-  }
-  return response;
 }
 
 /**

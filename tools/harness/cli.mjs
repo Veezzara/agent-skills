@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
-import harnesses from "./adapters/index.mjs";
+import { readRun, startRun } from "./runs.mjs";
+import harnesses, { getHarness } from "./adapters/index.mjs";
 
 function probe(harness) {
   const [command, ...args] = harness.probe;
@@ -8,11 +9,6 @@ function probe(harness) {
   return result.status === 0
     ? { available: true }
     : { available: false, reason: harness.unavailable };
-}
-
-function getHarness(name) {
-  if (!Object.hasOwn(harnesses, name)) throw Error(`Неизвестный харнесс: ${name}`);
-  return harnesses[name];
 }
 
 function print(value) {
@@ -36,19 +32,15 @@ function select(name) {
   print({ state: available.length ? "choice-required" : "unavailable", harnesses: candidates });
 }
 
-async function main() {
-  const [action, ...args] = process.argv.slice(2);
-  if (action === "list" && args.length === 0) return print(discover());
-  if (action === "select" && args.length < 2) return select(args[0]);
-  if (action !== "run" || !args.length)
-    throw Error("Использование: list | select [HARNESS] | run HARNESS [OPTIONS] -- PROMPT");
-
+function parseRun(args) {
   const [name, ...runArgs] = args;
   const harness = getHarness(name);
   const { values, positionals } = parseArgs({
     args: runArgs,
     allowPositionals: true,
     options: {
+      detached: { type: "boolean" },
+      "run-id": { type: "string" },
       session: { type: "string" },
       title: { type: "string" },
       model: { type: "string" },
@@ -56,7 +48,10 @@ async function main() {
   });
   if (positionals.length !== 1 || !positionals[0].trim()) throw Error("Нужно одно непустое поручение");
   const [command, ...commandArgs] = harness.run(values, positionals[0]);
+  return { name, values, command, commandArgs };
+}
 
+async function runForeground(name, command, commandArgs) {
   const child = spawn(command, commandArgs, { stdio: "inherit" });
   await new Promise((resolve, reject) => {
     child.once("error", reject);
@@ -69,6 +64,25 @@ async function main() {
       }
     });
   });
+}
+
+async function main() {
+  const [action, ...args] = process.argv.slice(2);
+  if (action === "list" && args.length === 0) return print(discover());
+  if (action === "select" && args.length < 2) return select(args[0]);
+  if ((action === "status" || action === "result") && args.length === 1) {
+    return print(readRun(args[0], action === "result"));
+  }
+  if (action !== "run" || !args.length)
+    throw Error("Использование: list | select [HARNESS] | status UUID | result UUID | " +
+      "run HARNESS [--detached --run-id UUID] [OPTIONS] -- PROMPT");
+
+  const { name, values, command, commandArgs } = parseRun(args);
+  if (values.detached) {
+    return print(await startRun(values["run-id"], name, [command, ...commandArgs], values.session));
+  }
+  if (values["run-id"] !== undefined) throw Error("--run-id требует --detached");
+  await runForeground(name, command, commandArgs);
 }
 
 main().catch((error) => {
