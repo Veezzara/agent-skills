@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readPlan, saveTicketState, withPlanLock } from "./plan.mjs";
-import { selectAvailableTicket } from "./scheduler.mjs";
+import { scheduleTickets, selectAvailableTicket } from "./scheduler.mjs";
 import { createTicketWorkspace } from "./git.mjs";
 import { buildExecutorPrompt, runExecutor } from "./execution.mjs";
 
@@ -61,5 +61,15 @@ export function runSingleTicket(planDirectory, harness) {
     const ticket = selectAvailableTicket(readPlan(planDirectory));
     if (!ticket) return { status: "idle" };
     return executeTicket(planDirectory, ticket, harness);
+  });
+}
+
+export function runLoop(planDirectory, harness, concurrency) {
+  return withPlanLock(planDirectory, async () => {
+    const tickets = readPlan(planDirectory);
+    await scheduleTickets(tickets, concurrency, ticket =>
+      executeTicket(planDirectory, ticket, harness)
+    );
+    return { status: "idle" };
   });
 }

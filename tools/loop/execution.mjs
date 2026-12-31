@@ -1,7 +1,9 @@
-import { spawn } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { readHarnessEvents } from "../harness/events.mjs";
+import { readRun } from "../harness/runs.mjs";
 import { fileURLToPath } from "node:url";
 
 const harnessCli = fileURLToPath(new URL("../harness/cli.mjs", import.meta.url));
@@ -59,25 +61,28 @@ function parseExecutorReply(text) {
  * @returns {Promise<ExecutorReply>}
  */
 export async function runExecutor(state, prompt, run) {
-  const { harness } = run;
-  const args = [harnessCli, "run", harness, "--title", "Loop " + state.id, "--", prompt];
-  const child = spawn(process.execPath, args, {
-    cwd: state.workspace.path,
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  const exitCode = new Promise((resolve, reject) => {
-    child.once("error", reject);
-    child.once("close", resolve);
-  });
+  const { runId, harness } = run;
+  await promisify(execFile)(process.execPath, [
+    harnessCli, "run", harness, "--detached", "--run-id", runId,
+    "--title", "Loop " + state.id, "--", prompt,
+  ], { cwd: state.workspace.path });
 
-  const [code, response] = await Promise.all([exitCode, readHarnessEvents(child.stdout, run)]);
-  // CLI может сообщить ошибку в потоке событий даже при коде выхода 0.
-  if (response.failure || (code !== null && code !== 0)) {
-    run.outcome = "error";
-    throw Error(harness + ": " + (response.failure || "код " + code));
+  return observeExecutor(run);
+}
+
+async function observeExecutor(run) {
+  // Тот же интерфейс status и result, что в CLI harness, без процесса на каждый опрос.
+  while (readRun(run.runId).state === "running") {
+    await delay(200);
   }
-  if (code === null || !response.complete) {
-    throw Error("Нет подтверждения завершения " + harness);
+  const response = readRun(run.runId, true);
+  if (response.sessionId) run.sessionId = response.sessionId;
+  if (response.state === "error") {
+    run.outcome = "error";
+    throw Error(run.harness + ": " + response.reason);
+  }
+  if (response.state !== "success") {
+    throw Error("Нет подтверждения завершения " + run.harness);
   }
   return parseExecutorReply(response.text);
 }

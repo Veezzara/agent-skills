@@ -75,6 +75,7 @@ function createFixture(harness, reply = success, source = card) {
       env: {
         ...process.env,
         ROOT: cwd,
+        XDG_STATE_HOME: cwd,
         PATH: cwd + ":" + process.env.PATH,
         ANSWER: JSON.stringify(reply),
         OK: JSON.stringify(success),

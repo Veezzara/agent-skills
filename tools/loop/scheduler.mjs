@@ -12,3 +12,27 @@ export function selectAvailableTicket(tickets, requestedId) {
     if (dependenciesDone) return ticket;
   }
 }
+
+/**
+ * Назначение синхронно меняет состояние тикета до первого ожидания.
+ * @param {Map<string, import("./plan.mjs").Ticket>} tickets
+ * @param {number} concurrency
+ * @param {(ticket: import("./plan.mjs").Ticket) => Promise<unknown>} execute
+ */
+export async function scheduleTickets(tickets, concurrency, execute) {
+  const active = new Set();
+  try {
+    while (true) {
+      while (active.size < concurrency) {
+        const ticket = selectAvailableTicket(tickets);
+        if (!ticket) break;
+        const task = execute(ticket).finally(() => active.delete(task));
+        active.add(task);
+      }
+      if (!active.size) return;
+      await Promise.race(active);
+    }
+  } finally {
+    await Promise.allSettled(active);
+  }
+}
