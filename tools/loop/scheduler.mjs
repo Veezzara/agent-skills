@@ -13,6 +13,13 @@ export function selectAvailableTicket(tickets, requestedId) {
   }
 }
 
+function selectNextAction(tickets) {
+  for (const ticket of tickets.values()) {
+    if (ticket.state.status === "ready-for-review" && !ticket.state.fixFor) return ticket;
+  }
+  return selectAvailableTicket(tickets);
+}
+
 /**
  * Назначение синхронно меняет состояние тикета до первого ожидания.
  * @param {Map<string, import("./plan.mjs").Ticket>} tickets
@@ -24,7 +31,7 @@ export async function scheduleTickets(tickets, concurrency, execute) {
   try {
     while (true) {
       while (active.size < concurrency) {
-        const ticket = selectAvailableTicket(tickets);
+        const ticket = selectNextAction(tickets);
         if (!ticket) break;
         const task = execute(ticket).finally(() => active.delete(task));
         active.add(task);

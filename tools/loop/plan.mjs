@@ -11,7 +11,12 @@ import {
 import { join } from "node:path";
 
 /**
- * @typedef {object} ExecutorRun
+ * @typedef {object} AgentRun
+ * @property {"executor"|"reviewer"} [role] В старых запусках исполнителя отсутствует.
+ * @property {string} [base] Только у ревьюера — исходная версия ветки задачи.
+ * @property {string} [head] Только у ревьюера — коммит тикета.
+ * @property {string} [candidate] Только у ревьюера — проверяемый коммит.
+ * @property {"approved"|"needs-fixes"} [decision] При явном решении ревьюера.
  * @property {string} runId
  * @property {string} harness
  * @property {string} [sessionId] Появляется при получении события с ID сессии.
@@ -26,7 +31,7 @@ import { join } from "node:path";
  * @property {string[]} blockedBy
  * @property {string} [startedAt] Время назначения первого исполнителя.
  * @property {{branch: string, path: string}} [workspace] Создаётся перед назначением.
- * @property {ExecutorRun[]} [runs] История с момента первого запуска.
+ * @property {AgentRun[]} [runs] История с момента первого запуска.
  * @property {{reason: string, resumeStatus: string}} [block] Только при блокировке.
  */
 

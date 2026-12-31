@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { readRun } from "../harness/runs.mjs";
 import { fileURLToPath } from "node:url";
@@ -13,19 +13,20 @@ function buildSpecSection(planDirectory, card) {
   if (!existsSync(path) && !card.includes("../spec.md")) return "";
 
   const spec = readFileSync(path, "utf8");
-  if (!spec) return "";
-  const instruction = "Спека целиком. Определи применимые требования по карточке, " +
-    "учти общие ограничения и выполняй только назначенный тикет.";
-  return instruction + "\n" + spec;
+  return spec ? "Спека\n" + spec : "";
+}
+
+function buildSkillInvocation(name) {
+  const path = realpathSync(new URL(`../../.agents/skills/${name}/SKILL.md`, import.meta.url));
+  return `Выполни /${name} --autonomous по инструкции из ${path}`;
 }
 
 /** @param {import("./plan.mjs").Ticket} ticket */
 export function buildExecutorPrompt(planDirectory, { state, title, card }) {
-  return `Выполни только назначенный тикет ${state.id} «${title}» в текущем проекте.
-Составь план, выполни реализацию и проверки. Согласуй план и реализацию самостоятельно, без обращения к человеку.
-Не меняй план, карточки и другие задачи. Не запускай ревью, следующий тикет, коммит или публикацию.
-Если продолжение требует выйти за границы, остановись и укажи причину и условие продолжения.
-Итоговое сообщение — только JSON одного из двух видов:
+  return `${buildSkillInvocation("next-ticket")}
+Назначенный тикет ${state.id} «${title}»
+
+Итоговый ответ только в JSON
 {"status":"ready-for-review","result":"Что сделано и как проверено"}
 {"status":"blocked","reason":"Причина и условие продолжения"}
 
@@ -54,23 +55,60 @@ function parseExecutorReply(text) {
   throw Error("Нет корректного результата исполнителя");
 }
 
-/**
- * @param {import("./plan.mjs").TicketState} state
- * @param {string} prompt
- * @param {import("./plan.mjs").ExecutorRun} run Заполняем sessionId и отмечаем подтверждённый сбой.
- * @returns {Promise<ExecutorReply>}
- */
+export function buildReviewerPrompt(planDirectory, { state, card }, { base, candidate }) {
+  return `${buildSkillInvocation("code-review")}
+На ревью тикет ${state.id}
+git diff ${base} ${candidate}
+
+Итоговый ответ только в JSON
+{"status":"approved","result":"Обоснование приёмки и проверки"}
+{"status":"needs-fixes","result":"Блокирующие замечания и проверки"}
+{"status":"blocked","reason":"Причина и условие продолжения"}
+
+Карточка:
+${card}
+
+${buildSpecSection(planDirectory, card)}`;
+}
+
+function parseReviewerReply(text) {
+  const reply = JSON.parse(text);
+  if (["approved", "needs-fixes"].includes(reply?.status) &&
+      typeof reply.result === "string" && reply.result.trim()) {
+    return { status: reply.status, result: reply.result };
+  }
+  if (reply?.status === "blocked" && typeof reply.reason === "string" && reply.reason.trim()) {
+    return { status: "blocked", reason: reply.reason };
+  }
+  throw Error("Нет корректного результата ревьюера");
+}
+
+/** @returns {Promise<ExecutorReply>} */
 export async function runExecutor(state, prompt, run) {
+  return parseExecutorReply(await runAgent(state.workspace.path, state.id, prompt, run));
+}
+
+export function hasFinishedRun(runId) {
+  const { state } = readRun(runId);
+  return state === "success" || state === "error";
+}
+
+export async function runReviewer(path, id, prompt, run) {
+  return parseReviewerReply(await runAgent(path, id, prompt, run));
+}
+
+/** @param {import("./plan.mjs").AgentRun} run Заполняем sessionId и отмечаем подтверждённый сбой. */
+async function runAgent(cwd, id, prompt, run) {
   const { runId, harness } = run;
   await promisify(execFile)(process.execPath, [
     harnessCli, "run", harness, "--detached", "--run-id", runId,
-    "--title", "Loop " + state.id, "--", prompt,
-  ], { cwd: state.workspace.path });
+    "--title", "Loop " + id, "--", prompt,
+  ], { cwd });
 
-  return observeExecutor(run);
+  return observeAgent(run);
 }
 
-async function observeExecutor(run) {
+async function observeAgent(run) {
   // Тот же интерфейс status и result, что в CLI harness, без процесса на каждый опрос.
   while (readRun(run.runId).state === "running") {
     await delay(200);
@@ -84,5 +122,5 @@ async function observeExecutor(run) {
   if (response.state !== "success") {
     throw Error("Нет подтверждения завершения " + run.harness);
   }
-  return parseExecutorReply(response.text);
+  return response.text;
 }

@@ -40,33 +40,12 @@ function writeTestPlan(directory, source) {
   }
 }
 
-// Подменяем только исполняемый файл агента. Настоящий harness получает события JSONL.
-const fakeAgent = `#!/usr/bin/env node
-const fs = require("node:fs");
-const args = process.argv.slice(2);
-const { ROOT, ANSWER, OK, EARLY } = process.env;
-const assignment = JSON.parse(fs.readFileSync(ROOT + "/tickets/C.json"));
-const call = { args, assignment, cwd: process.cwd() };
-fs.appendFileSync(ROOT + "/calls", JSON.stringify(call) + "\\n");
-
-const emit = event => console.log(JSON.stringify(event));
-if (ANSWER === "null") emit({ type: "turn.failed", error: { message: "Нет соединения" } });
-if (args.includes("exec")) {
-  const text = ANSWER === "null" ? OK : ANSWER;
-  const item = { type: "agent_message", phase: "final_answer", text };
-  emit({ type: "item.completed", item });
-  if (!EARLY) emit({ type: "turn.completed" });
-} else {
-  emit({ type: "text", part: { text: ANSWER } });
-  emit({ type: "step_finish", part: { reason: EARLY ? "tool-calls" : "stop" } });
-}
-`;
-
 function createFixture(harness, reply = success, source = card) {
   const cwd = mkdtempSync(join(tmpdir(), "loop-"));
   execFileSync("git", ["clone", "-q", "--shared", repository, cwd]);
   writeTestPlan(cwd, source);
-  writeFileSync(join(cwd, harness), fakeAgent, { mode: 0o755 });
+  const agent = readFileSync(new URL("./fixtures/single-agent.cjs", import.meta.url));
+  writeFileSync(join(cwd, harness), agent, { mode: 0o755 });
 
   async function runLoop({ intermediate = false } = {}) {
     const { stdout } = await runProcess(process.execPath, [cli, "tickets", harness], {
@@ -101,7 +80,12 @@ function assertAssignment({ assignment, cwd }) {
 }
 
 function assertExecutorPrompt(prompt, spec) {
-  for (const text of [card, previousRun.result, spec, "план", "реализац", "без обращения к человеку"]) {
+  const skill = join(repository, ".agents/skills/next-ticket/SKILL.md");
+  assert.doesNotMatch(prompt, /Составь план|Не запускай ревью|Определи применимые требования/);
+  for (const text of [
+    "/next-ticket --autonomous", skill, "тикет C", card, previousRun.result, spec,
+    '"ready-for-review"', '"blocked"', '"result"', '"reason"',
+  ]) {
     assert.ok(prompt.includes(text), text);
   }
 }
