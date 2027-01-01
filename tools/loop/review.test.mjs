@@ -1,4 +1,5 @@
 import test from "node:test";
+import { readPlan } from "./plan.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -180,3 +181,30 @@ for (const decision of ["approved", "needs-fixes", "move", "error", "invalid", "
     assert.ok(existsSync(ticket.workspace.path));
   });
 }
+
+test("одно ревью добавляет зависимый тикет и сохраняет внешнюю находку в карте", () => {
+  const { cwd, add, run, git } = createPlan();
+  add("T2", [], "cancelled");
+  const map = join(cwd, "sample/backlog.md");
+  const before = "# Задача\n\n## Находки вне спеки\n- T0 — Архив\n";
+  const after = "## План\nСм. tickets/\n";
+  writeFileSync(map, before + "\n" + after);
+
+  const source = run("findings");
+  assert.equal(source.status, "done");
+  const tickets = readPlan(join(cwd, "sample/tickets"));
+  assert.equal(tickets.size, 3);
+  assert.equal(tickets.get("T2").state.status, "cancelled");
+  const followUp = tickets.get("T3");
+  assert.deepEqual(followUp.state.blockedBy, ["T1"]);
+  assert.match(followUp.card, /R1\. Уточнить проверку/);
+  assert.doesNotMatch(followUp.card, /Добавить экспорт/);
+  assert.equal(followUp.state.status, "done", followUp.state.block?.reason);
+  assert.equal(git("rev-parse", followUp.state.workspace.branch + "^"), source.runs.at(-1).candidate);
+
+  const updated = readFileSync(map, "utf8");
+  assert.ok(updated.startsWith(before));
+  assert.ok(updated.endsWith(after));
+  assert.match(updated.slice(before.length, -after.length), /T1.*Добавить экспорт/);
+  assert.doesNotMatch(updated, /Уточнить проверку/);
+});

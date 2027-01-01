@@ -65,9 +65,14 @@ export function buildReviewerPrompt(planDirectory, { state, card }, { base, cand
 На ревью тикет ${state.id}
 git diff ${base} ${candidate}
 
+Для approved и needs-fixes раздели неблокирующие находки по границам спеки.
+В inScope перечисли замечания в рамках спеки с ID требования и способом проверки,
+в outOfScope — за пределами спеки. Каждая находка — отдельная строка массива.
+Если находок нет, верни пустые массивы. Блокирующие замечания оставь в result.
+
 Итоговый ответ только в JSON
-{"status":"approved","result":"Обоснование приёмки и проверки"}
-{"status":"needs-fixes","result":"Блокирующие замечания и проверки"}
+{"status":"approved","result":"Обоснование приёмки и проверки","inScope":[],"outOfScope":[]}
+{"status":"needs-fixes","result":"Блокирующие замечания и проверки","inScope":[],"outOfScope":[]}
 {"status":"blocked","reason":"Причина и условие продолжения"}
 
 Карточка:
@@ -76,11 +81,23 @@ ${card}
 ${buildSpecSection(planDirectory, card)}`;
 }
 
+function parseFindings(items = []) {
+  if (!Array.isArray(items) || items.some(item => typeof item !== "string" || !item.trim())) {
+    throw Error("Некорректный список находок ревью");
+  }
+  return items.map(item => item.trim());
+}
+
 function parseReviewerReply(text) {
   const reply = JSON.parse(text);
   if (["approved", "needs-fixes"].includes(reply?.status) &&
       typeof reply.result === "string" && reply.result.trim()) {
-    return { status: reply.status, result: reply.result };
+    return {
+      status: reply.status,
+      result: reply.result,
+      inScope: parseFindings(reply.inScope),
+      outOfScope: parseFindings(reply.outOfScope),
+    };
   }
   if (reply?.status === "blocked" && typeof reply.reason === "string" && reply.reason.trim()) {
     return { status: "blocked", reason: reply.reason };
