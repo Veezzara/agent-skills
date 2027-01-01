@@ -124,6 +124,7 @@ async function runAgent(cwd, id, prompt, run) {
   const { runId, harness } = run;
   await promisify(execFile)(process.execPath, [
     harnessCli, "run", harness, "--detached", "--run-id", runId,
+    ...(run.model ? ["--model", run.model] : []),
     "--title", "Loop " + id, "--", prompt,
   ], { cwd });
 
