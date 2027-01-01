@@ -92,6 +92,28 @@ for (const decision of ["approved", "move"]) {
   });
 }
 
+test("запоздалый update-ref после стартовой сверки не дублирует слияние", () => {
+  const { cwd, add, run, read, git } = createPlan();
+  add("T2", ["T1"]);
+  const stop = join(cwd, "stop");
+  writeFileSync(stop, "before");
+  assert.throws(() => run("approved"), { signal: "SIGKILL" });
+  const interrupted = read("T1");
+  assert.equal(interrupted.status, "approved");
+  const { base, candidate } = interrupted.runs.at(-1);
+  assert.equal(git("rev-parse", task), base);
+
+  // Обёртка применит прежний candidate непосредственно перед повторным CAS.
+  writeFileSync(join(cwd, "parallel"), candidate);
+  writeFileSync(stop, "");
+  const recovered = run("approved");
+  assert.equal(recovered.status, "done");
+  const dependent = read("T2");
+  assert.equal(dependent.status, "done");
+  assert.equal(git("rev-parse", dependent.workspace.branch + "^"), candidate);
+  assert.deepEqual(recovered.runs, interrupted.runs);
+});
+
 test("до update-ref подготовленный коммит не завершает тикет", () => {
   const { cwd, run, read, git } = createPlan();
   const stop = join(cwd, "stop");

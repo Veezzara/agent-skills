@@ -69,12 +69,12 @@ function commitTicket({ workspace: { path }, id }) {
 /** @returns {Merge | Conflict} */
 export function prepareMerge(directory, ref, state) {
   checkTicketWorkspace(directory, state);
-  return buildMerge(directory, ref, state.id, commitTicket(state));
+  const head = commitTicket(state);
+  return buildMerge(directory, git(directory, "rev-parse", ref), state.id, head);
 }
 
 /** @returns {Merge | Conflict} */
-function buildMerge(directory, ref, id, head) {
-  const base = git(directory, "rev-parse", ref);
+function buildMerge(directory, base, id, head) {
   if (head === base) return { base, head, candidate: base };
 
   let tree;
@@ -130,13 +130,15 @@ export function applyMerge(directory, ref, id, approved, saveRebuilt) {
     } catch (error) {
       const current = git(directory, "rev-parse", ref);
       if (current === merge.base) throw error;
+      // Прежний update-ref мог завершиться уже после стартовой сверки.
+      if (isMergeApplied(directory, current, merge)) return;
       if (merge.candidate === merge.base && isAncestor(directory, merge.base, current)) {
         // Пустое обновление подтверждаем на новой вершине без лишнего коммита.
         merge = { base: current, candidate: current };
         continue;
       }
+      merge = buildMerge(directory, current, id, approved.head);
     }
-    merge = buildMerge(directory, ref, id, approved.head);
     if (merge.conflict) return merge;
     saveRebuilt({ base: merge.base, candidate: merge.candidate });
   }
