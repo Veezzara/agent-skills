@@ -5,8 +5,15 @@ const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 const prompt = process.argv.at(-1);
 const { ROOT, DECISION } = process.env;
 const id = prompt.match(/тикет (T\d+)/)[1];
-const ticket = JSON.parse(fs.readFileSync(ROOT + "/sample/tickets/" + id + ".json"));
+const directory = ROOT + "/sample/tickets/";
+const ticket = fs.readdirSync(directory).filter(name => name.endsWith(".json"))
+  .map(name => JSON.parse(fs.readFileSync(directory + name)))
+  .find(state => state.id === id);
 const run = ticket.runs.at(-1);
+const harness = require("node:path").basename(process.argv[1]);
+const modelIndex = process.argv.indexOf("--model");
+const model = modelIndex < 0 ? undefined : process.argv[modelIndex + 1];
+fs.writeFileSync(ROOT + "/call-" + run.runId, JSON.stringify({ harness, model }));
 
 function prepareBase(file) {
   const base = git("rev-parse", process.env.TASK_REF);
@@ -82,13 +89,25 @@ if (ticket.fixFor) {
   if (DECISION === "fixes") {
     if (ticket.runs.length === 2) {
       reply = { status: "needs-fixes", result: "reviewed", blockingFindings: ["first", "second"] };
+      reply.outOfScope = ["Добавить экспорт"];
     } else {
       if (fs.readFileSync("T1", "utf8") !== "change first second") throw Error("Нет исправлений");
       reply.status = "approved";
     }
   }
+  if (DECISION === "findings" && id === "T1") {
+    reply = { status: "approved", result: "reviewed",
+      inScope: ["R1. Уточнить проверку card-marker"], outOfScope: ["Добавить экспорт"] };
+  } else if (DECISION === "findings") {
+    reply.status = "approved";
+  }
 }
-console.log(JSON.stringify({ type: "thread.started", thread_id: run.runId }));
-console.log(JSON.stringify({ type: "item.completed",
-  item: { type: "agent_message", phase: "final_answer", text: JSON.stringify(reply) } }));
-console.log(JSON.stringify({ type: "turn.completed" }));
+if (harness === "opencode") {
+  console.log(JSON.stringify({ type: "text", sessionID: run.runId, part: { text: JSON.stringify(reply) } }));
+  console.log(JSON.stringify({ type: "step_finish", part: { reason: "stop" } }));
+} else {
+  console.log(JSON.stringify({ type: "thread.started", thread_id: run.runId }));
+  console.log(JSON.stringify({ type: "item.completed",
+    item: { type: "agent_message", phase: "final_answer", text: JSON.stringify(reply) } }));
+  console.log(JSON.stringify({ type: "turn.completed" }));
+}

@@ -69,13 +69,18 @@ export function buildReviewerPrompt(planDirectory, { state, card }, { base, cand
 На ревью тикет ${state.id}
 git diff ${base} ${candidate}
 
+Для approved и needs-fixes раздели неблокирующие находки по границам спеки.
+В inScope перечисли замечания в рамках спеки с ID требования и способом проверки,
+в outOfScope — за пределами спеки. Каждая находка — отдельная строка массива.
+Если находок нет, верни пустые массивы.
+
 Итоговый ответ только в JSON
-{"status":"approved","result":"Обоснование приёмки и проверки"}
-{"status":"needs-fixes","result":"Итог ревью","blockingFindings":["Дефект, место, последствия и способ проверки"]}
+{"status":"approved","result":"Обоснование приёмки и проверки","inScope":[],"outOfScope":[]}
+{"status":"needs-fixes","result":"Итог ревью","blockingFindings":["Дефект, место, последствия и способ проверки"],"inScope":[],"outOfScope":[]}
 {"status":"blocked","reason":"Причина и условие продолжения"}
 
 Для needs-fixes перечисли каждую блокирующую находку отдельной непустой строкой
-массива blockingFindings. Неблокирующие замечания оставь только в result.
+массива blockingFindings.
 
 Карточка:
 ${card}
@@ -83,17 +88,28 @@ ${card}
 ${buildSpecSection(planDirectory, card)}`;
 }
 
+function parseFindings(items = []) {
+  if (!Array.isArray(items) || items.some(item => typeof item !== "string" || !item.trim())) {
+    throw Error("Некорректный список находок ревью");
+  }
+  return items.map(item => item.trim());
+}
+
 function parseReviewerReply(text) {
   const reply = JSON.parse(text);
   if (["approved", "needs-fixes"].includes(reply?.status) &&
       typeof reply.result === "string" && reply.result.trim()) {
-    const { status, result, blockingFindings } = reply;
-    if (status === "approved") return { status, result };
-    if (!Array.isArray(blockingFindings) || !blockingFindings.length ||
-        !blockingFindings.every(text => typeof text === "string" && text.trim())) {
-      throw Error("Нет корректного списка блокирующих находок");
+    const review = {
+      status: reply.status,
+      result: reply.result,
+      inScope: parseFindings(reply.inScope),
+      outOfScope: parseFindings(reply.outOfScope),
+    };
+    if (reply.status === "needs-fixes") {
+      review.blockingFindings = parseFindings(reply.blockingFindings);
+      if (!review.blockingFindings.length) throw Error("Нет блокирующих находок");
     }
-    return { status, result, blockingFindings };
+    return review;
   }
   if (reply?.status === "blocked" && typeof reply.reason === "string" && reply.reason.trim()) {
     return { status: "blocked", reason: reply.reason };
@@ -120,6 +136,7 @@ async function runAgent(cwd, id, prompt, run) {
   const { runId, harness } = run;
   await promisify(execFile)(process.execPath, [
     harnessCli, "run", harness, "--detached", "--run-id", runId,
+    ...(run.model ? ["--model", run.model] : []),
     "--title", "Loop " + id, "--", prompt,
   ], { cwd });
 

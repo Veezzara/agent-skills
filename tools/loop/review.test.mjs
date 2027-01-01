@@ -1,4 +1,5 @@
 import test from "node:test";
+import { readPlan } from "./plan.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -34,15 +35,17 @@ function createPlan() {
   writeFileSync(join(cwd, "sample/spec.md"), "spec-marker");
   const agent = readFileSync(new URL("./fixtures/review-agent.cjs", import.meta.url));
   writeFileSync(join(cwd, "codex"), agent, { mode: 0o755 });
+  writeFileSync(join(cwd, "opencode"), agent, { mode: 0o755 });
   function add(id, blockedBy = [], status = "todo") {
     writeFileSync(join(directory, id + ".md"), "# " + id + "\ncard-marker");
     writeFileSync(join(directory, id + ".json"), JSON.stringify({ id, status, blockedBy }));
   }
   add("T1");
   const read = id => JSON.parse(readFileSync(join(directory, id + ".json")));
-  function run(decision) {
+  function run(decision, ...options) {
     if (["move", "late"].includes(decision)) installBaseChange(cwd);
-    execFileSync(process.execPath, [cli, directory, "codex"], {
+    const args = options.length ? options : ["codex"];
+    execFileSync(process.execPath, [cli, directory, ...args], {
       cwd, timeout: 15000,
       env: {
         ...process.env, ORIGINAL_PATH: process.env.PATH, PATH: cwd + ":" + process.env.PATH,
@@ -184,12 +187,14 @@ for (const decision of ["approved", "needs-fixes", "move", "error", "invalid", "
 
 test("две блокирующие находки исправляются по очереди до общего ревью и слияния", () => {
   const { cwd, run, git, read } = createPlan();
-  const ticket = run("fixes");
+  const ticket = run("fixes", ...roleOptions);
+  assert.match(readFileSync(join(cwd, "sample/backlog.md"), "utf8"), /T1.*Добавить экспорт/);
   assert.equal(ticket.status, "done");
   assert.deepEqual(ticket.runs.slice(1).map(run => run.decision), ["needs-fixes", "approved"]);
   assert.equal(git("show", task + ":T1"), "change first second");
   for (const id of ["T2", "T3"]) {
     const fix = read(id);
+    checkCalls(cwd, fix, { harness: "opencode", model: "provider/build" });
     assert.equal(fix.fixFor, "T1");
     assert.deepEqual(fix.blockedBy, []);
     assert.equal(fix.workspace, undefined);
@@ -199,4 +204,76 @@ test("две блокирующие находки исправляются по
     assert.match(card, /\[T1\]\(T1\.md\)/);
     assert.ok(card.includes(fix.runs[0].result));
   }
+});
+
+test("одно ревью добавляет зависимый тикет и сохраняет внешнюю находку в карте", () => {
+  const { cwd, add, run, git } = createPlan();
+  add("T2", [], "cancelled");
+  const map = join(cwd, "sample/backlog.md");
+  const before = "# Задача\n\n## Находки вне спеки\n- T0 — Архив\n";
+  const after = "## План\nСм. tickets/\n";
+  writeFileSync(map, before + "\n" + after);
+
+  const source = run("findings");
+  assert.equal(source.status, "done");
+  const tickets = readPlan(join(cwd, "sample/tickets"));
+  assert.equal(tickets.size, 3);
+  assert.equal(tickets.get("T2").state.status, "cancelled");
+  const followUp = tickets.get("T3");
+  assert.deepEqual(followUp.state.blockedBy, ["T1"]);
+  assert.match(followUp.card, /R1\. Уточнить проверку/);
+  assert.doesNotMatch(followUp.card, /Добавить экспорт/);
+  assert.equal(followUp.state.status, "done", followUp.state.block?.reason);
+  assert.equal(git("rev-parse", followUp.state.workspace.branch + "^"), source.runs.at(-1).candidate);
+
+  const updated = readFileSync(map, "utf8");
+  assert.ok(updated.startsWith(before));
+  assert.ok(updated.endsWith(after));
+  assert.match(updated.slice(before.length, -after.length), /T1.*Добавить экспорт/);
+  assert.doesNotMatch(updated, /Уточнить проверку/);
+});
+
+const roleOptions = [
+  "--executor-harness", "opencode", "--executor-model", "provider/build",
+  "--reviewer-harness", "codex", "--reviewer-model", "review",
+];
+
+function checkCalls(cwd, ticket, executor) {
+  assert.equal(ticket.status, "done", ticket.block?.reason);
+  for (const run of ticket.runs) {
+    const expected = run.role === "executor" ? executor : { harness: "codex", model: "review" };
+    const call = JSON.parse(readFileSync(join(cwd, "call-" + run.runId)));
+    assert.deepEqual(call, expected);
+    assert.deepEqual({ harness: run.harness, model: run.model }, expected);
+  }
+}
+
+for (const overrides of [
+  { model: "provider/custom" },
+  { harness: "codex" },
+  { harness: "codex", model: "custom" },
+]) {
+  test("настройки исполнителя из карточки " + JSON.stringify(overrides), () => {
+    const { cwd, add, run, read } = createPlan();
+    const fields = Object.entries(overrides).map(([key, value]) => "- " + key + ": " + value);
+    writeFileSync(join(cwd, "sample/tickets/T1.md"),
+      ["# T1", "## Исполнитель", ...fields, "## Проверка", "card-marker"].join("\n"));
+    add("T2");
+    const first = run("approved", ...roleOptions);
+    const defaults = { harness: "opencode", model: "provider/build" };
+    checkCalls(cwd, first, { ...defaults, ...overrides });
+    checkCalls(cwd, read("T2"), defaults);
+  });
+}
+
+test("после сдвига базы конфликт разрешает исполнитель из карточки", () => {
+  const { cwd, run } = createPlan();
+  writeFileSync(join(cwd, "sample/tickets/T1.md"),
+    "# T1\ncard-marker\n## Исполнитель\nharness: opencode\nmodel: provider/fix");
+  const ticket = run("late");
+  assert.equal(ticket.status, "done", ticket.block?.reason);
+  assert.deepEqual(ticket.runs.map(run => JSON.parse(readFileSync(join(cwd, "call-" + run.runId)))), [
+    { harness: "opencode", model: "provider/fix" }, { harness: "codex" },
+    { harness: "opencode", model: "provider/fix" }, { harness: "codex" },
+  ]);
 });

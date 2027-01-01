@@ -19,6 +19,7 @@ import { join } from "node:path";
  * @property {"approved"|"needs-fixes"} [decision] При явном решении ревьюера.
  * @property {string} runId
  * @property {string} harness
+ * @property {string} [model] Отсутствует при выборе модели адаптером.
  * @property {string} [sessionId] Появляется при получении события с ID сессии.
  * @property {"success"|"blocked"|"error"} [outcome] Отсутствует, пока исход неизвестен.
  * @property {string} [result] Итоговый ответ или причина остановки.

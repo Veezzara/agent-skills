@@ -1,0 +1,70 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+function selectTicketFiles(directory, tickets) {
+  let highest = 0;
+  for (const id of tickets.keys()) {
+    const match = /^T(\d+)$/.exec(id);
+    if (match) highest = Math.max(highest, Number(match[1]));
+  }
+  for (let number = highest + 1; Number.isSafeInteger(number); number++) {
+    const base = join(directory, "t" + String(number).padStart(2, "0") + "-review");
+    if (!existsSync(base + ".md") && !existsSync(base + ".json")) {
+      return { id: "T" + number, base };
+    }
+  }
+  throw Error("Нет свободного номера тикета");
+}
+
+function addFindingTicket(directory, tickets, sourceId, finding) {
+  const { id, base } = selectTicketFiles(directory, tickets);
+  const state = { id, status: "todo", blockedBy: [sourceId] };
+  const title = id + ". " + finding.split(/\r?\n/, 1)[0];
+  const card = `# ${title}
+
+## Источники
+Ревью тикета ${sourceId}
+
+## Что делаем
+${finding}
+
+## Вне тикета
+Остальные замечания ревью.
+
+## Проверка
+Проверить описанный сценарий по требованию из замечания.
+
+## Результат
+`;
+  const path = base + ".json";
+  writeFileSync(base + ".md", card, { flag: "wx" });
+  writeFileSync(path, JSON.stringify(state, null, 2) + "\n", { flag: "wx" });
+  tickets.set(id, { state, path, title, card });
+}
+
+function appendExternalFindings(directory, sourceId, findings) {
+  const path = join(directory, "../backlog.md");
+  const card = existsSync(path) ? readFileSync(path, "utf8") : "";
+  const heading = "## Находки вне спеки";
+  const section = /^##[ \t]+Находки вне спеки[ \t]*$/m.exec(card);
+  const entries = findings.map(text => "- " + sourceId + " — " + text.replace(/\r?\n/g, "\n  "));
+  const start = section ? section.index + section[0].length : card.length;
+  const next = card.slice(start).search(/^#{1,2}[ \t]+/m);
+  const end = next < 0 ? card.length : start + next;
+  let prefix = card.slice(0, end);
+  if (prefix && !prefix.endsWith("\n")) prefix += "\n";
+  if (!section) prefix += (prefix ? "\n" : "") + heading + "\n";
+  writeFileSync(path, prefix + entries.join("\n") + "\n\n" + card.slice(end));
+}
+
+/**
+ * Под блокировкой плана обновляем также очередь текущего запуска.
+ * @param {string} directory
+ * @param {Map<string, import("./plan.mjs").Ticket>} tickets
+ * @param {string} sourceId
+ * @param {{inScope: string[], outOfScope: string[]}} review Неблокирующие находки.
+ */
+export function saveReviewFindings(directory, tickets, sourceId, { inScope, outOfScope }) {
+  for (const finding of inScope) addFindingTicket(directory, tickets, sourceId, finding);
+  if (outOfScope.length) appendExternalFindings(directory, sourceId, outOfScope);
+}
