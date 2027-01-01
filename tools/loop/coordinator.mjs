@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { createFixTickets, getFixes } from "./fixes.mjs";
 import { readPlan, saveTicketState, withPlanLock } from "./plan.mjs";
 import { scheduleTickets, selectAvailableTicket } from "./scheduler.mjs";
 import {
-  applyMerge, createReviewWorkspace, createTicketWorkspace,
-  checkResolution, ensureTaskBranch, prepareConflict, prepareMerge, removeReviewWorkspace,
+  applyMerge, checkResolution, checkTicketWorkspace, createReviewWorkspace,
+  createTicketWorkspace, ensureTaskBranch, prepareConflict, prepareMerge, removeReviewWorkspace,
 } from "./git.mjs";
 import {
   buildExecutorPrompt, buildReviewerPrompt, hasFinishedRun, runExecutor, runReviewer,
@@ -31,18 +32,25 @@ function recordAssignment(ticket, run) {
   saveTicketState(ticket);
 }
 
-async function executeTicket(planDirectory, ticket, harness, ref) {
+async function executeTicket(planDirectory, tickets, ticket, harness, ref) {
   const { state } = ticket;
   const run = { runId: randomUUID(), harness, role: "executor" };
-  let prompt;
+  let prompt, workspace;
   try {
-    prompt = buildExecutorPrompt(planDirectory, ticket);
-    state.workspace = createTicketWorkspace(planDirectory, run.runId, ref);
+    const original = tickets.get(state.fixFor);
+    prompt = buildExecutorPrompt(planDirectory, ticket, original);
+    if (state.fixFor) {
+      checkTicketWorkspace(planDirectory, original.state);
+      workspace = original.state.workspace;
+    } else {
+      workspace = createTicketWorkspace(planDirectory, run.runId, ref);
+      state.workspace = workspace;
+    }
   } catch (error) {
     return blockTicket(ticket, error.message);
   }
 
-  return recordAgentRun(ticket, run, () => runExecutor(state, prompt, run));
+  return recordAgentRun(ticket, run, () => runExecutor({ id: state.id, workspace }, prompt, run));
 }
 
 async function recordAgentRun(ticket, run, launch) {
@@ -71,7 +79,7 @@ async function recordAgentRun(ticket, run, launch) {
   return { id: state.id, ...reply };
 }
 
-async function reviewTicket(directory, ticket, harness, ref) {
+async function reviewTicket(directory, tickets, ticket, harness, ref) {
   const { state } = ticket;
   let run, path, prompt;
   try {
@@ -88,7 +96,12 @@ async function reviewTicket(directory, ticket, harness, ref) {
     const reply = await recordAgentRun(ticket, run, () =>
       runReviewer(path, state.id, prompt, run)
     );
-    if (reply.status === "approved") return mergeApprovedTicket(directory, ref, ticket, run);
+    if (reply.status === "needs-fixes") {
+      createFixTickets(tickets, ticket, reply.blockingFindings);
+    }
+    if (reply.status === "approved") {
+      return mergeApprovedTicket(directory, ref, ticket, run, getFixes(tickets, state.id));
+    }
   } finally {
     releaseReviewWorkspace(directory, path, run);
   }
@@ -102,15 +115,17 @@ function releaseReviewWorkspace(directory, path, run) {
   }
 }
 
-function mergeApprovedTicket(directory, ref, ticket, run) {
+function mergeApprovedTicket(directory, ref, ticket, run, fixes) {
   try {
     const conflict = applyMerge(directory, ref, ticket.state.id, run);
     if (conflict) return resolveConflict(directory, ticket, run.harness, conflict);
   } catch (error) {
     return blockTicket(ticket, error.message);
   }
-  ticket.state.status = "done";
-  saveTicketState(ticket);
+  for (const merged of [ticket, ...fixes]) {
+    merged.state.status = "done";
+    saveTicketState(merged);
+  }
 }
 
 // Продолжаем в занятом слоте планировщика, чтобы не назначить конфликт дважды.
@@ -129,9 +144,10 @@ function resolveConflict(directory, ticket, harness, merge) {
 
 export function runSingleTicket(planDirectory, harness) {
   return withPlanLock(planDirectory, () => {
-    const ticket = selectAvailableTicket(readPlan(planDirectory));
+    const tickets = readPlan(planDirectory);
+    const ticket = selectAvailableTicket(tickets);
     if (!ticket) return { status: "idle" };
-    return executeTicket(planDirectory, ticket, harness);
+    return executeTicket(planDirectory, tickets, ticket, harness);
   });
 }
 
@@ -140,8 +156,8 @@ export function runLoop(planDirectory, harness, concurrency) {
     const tickets = readPlan(planDirectory);
     const ref = ensureTaskBranch(planDirectory);
     await scheduleTickets(tickets, concurrency, ticket => {
-      const action = ticket.state.status === "ready-for-review" ? reviewTicket : executeTicket;
-      return action(planDirectory, ticket, harness, ref);
+      const action = ticket.state.status === "todo" ? executeTicket : reviewTicket;
+      return action(planDirectory, tickets, ticket, harness, ref);
     });
     return { status: "idle" };
   });

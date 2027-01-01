@@ -22,7 +22,29 @@ function prepareBase(file) {
 }
 
 let reply;
-if (ticket.status === "in-progress") {
+if (ticket.fixFor) {
+  const original = JSON.parse(fs.readFileSync(ROOT + "/sample/tickets/T1.json"));
+  const previous = fs.readFileSync("T1", "utf8");
+  const finding = previous === "change" ? "first" : "second";
+  if (original.status !== "needs-fixes" || original.runs.length !== 2 ||
+      original.workspace.path !== process.cwd() ||
+      original.workspace.branch !== git("branch", "--show-current") ||
+      git("rev-parse", process.env.TASK_REF) !== original.runs[1].base ||
+      !prompt.includes("card-marker") || !prompt.includes("/next-ticket --autonomous") || !prompt.includes(finding)) {
+    throw Error("Неверное назначение исправления");
+  }
+  if (DECISION === "fixes" && finding === "first") {
+    const second = JSON.parse(fs.readFileSync(ROOT + "/sample/tickets/T3.json"));
+    if (second.status !== "todo" || second.blockedBy.length) throw Error("Вторая карточка недоступна");
+  }
+  if (finding === "second") {
+    const first = JSON.parse(fs.readFileSync(ROOT + "/sample/tickets/T2.json"));
+    if (first.status !== "ready-for-review") throw Error("Исправления пересеклись");
+  }
+  fs.writeFileSync("T1", previous + " " + finding);
+  reply = { status: "ready-for-review", result: finding };
+  if (DECISION === "needs-fixes") reply = { status: "blocked", reason: "Нет доступа" };
+} else if (ticket.status === "in-progress") {
   fs.writeFileSync(ROOT + "/initial-" + id, JSON.stringify(ticket));
   fs.writeFileSync(id, "change");
   if (DECISION === "early") prepareBase(id);
@@ -56,6 +78,15 @@ if (ticket.status === "in-progress") {
   }
   const status = ["move", "early", "late"].includes(DECISION) ? "approved" : DECISION;
   reply = { status, result: "reviewed" };
+  if (DECISION === "needs-fixes") reply.blockingFindings = ["first"];
+  if (DECISION === "fixes") {
+    if (ticket.runs.length === 2) {
+      reply = { status: "needs-fixes", result: "reviewed", blockingFindings: ["first", "second"] };
+    } else {
+      if (fs.readFileSync("T1", "utf8") !== "change first second") throw Error("Нет исправлений");
+      reply.status = "approved";
+    }
+  }
 }
 console.log(JSON.stringify({ type: "thread.started", thread_id: run.runId }));
 console.log(JSON.stringify({ type: "item.completed",

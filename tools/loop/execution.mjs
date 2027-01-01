@@ -21,8 +21,12 @@ function buildSkillInvocation(name) {
   return `Выполни /${name} --autonomous по инструкции из ${path}`;
 }
 
-/** @param {import("./plan.mjs").Ticket} ticket */
-export function buildExecutorPrompt(planDirectory, { state, title, card }) {
+/**
+ * @param {import("./plan.mjs").Ticket} ticket
+ * @param {import("./plan.mjs").Ticket} [original] Контекст для блокирующего исправления.
+ */
+export function buildExecutorPrompt(planDirectory, { state, title, card }, original) {
+  const context = original ? "\n\nИсходная карточка для контекста:\n" + original.card : "";
   const instruction = state.status === "conflict"
     ? "Разреши конфликты слияния в текущем каталоге. Отметь решения через git add или git rm. " +
       "Проверь результат. Оставь слияние открытым, Loop сам создаст коммит."
@@ -37,9 +41,9 @@ ${instruction}
 
 История попыток: ${JSON.stringify(state.runs ?? [])}
 Карточка:
-${card}
+${card}${context}
 
-${buildSpecSection(planDirectory, card)}`;
+${buildSpecSection(planDirectory, card + context)}`;
 }
 
 /**
@@ -67,8 +71,11 @@ git diff ${base} ${candidate}
 
 Итоговый ответ только в JSON
 {"status":"approved","result":"Обоснование приёмки и проверки"}
-{"status":"needs-fixes","result":"Блокирующие замечания и проверки"}
+{"status":"needs-fixes","result":"Итог ревью","blockingFindings":["Дефект, место, последствия и способ проверки"]}
 {"status":"blocked","reason":"Причина и условие продолжения"}
+
+Для needs-fixes перечисли каждую блокирующую находку отдельной непустой строкой
+массива blockingFindings. Неблокирующие замечания оставь только в result.
 
 Карточка:
 ${card}
@@ -80,7 +87,13 @@ function parseReviewerReply(text) {
   const reply = JSON.parse(text);
   if (["approved", "needs-fixes"].includes(reply?.status) &&
       typeof reply.result === "string" && reply.result.trim()) {
-    return { status: reply.status, result: reply.result };
+    const { status, result, blockingFindings } = reply;
+    if (status === "approved") return { status, result };
+    if (!Array.isArray(blockingFindings) || !blockingFindings.length ||
+        !blockingFindings.every(text => typeof text === "string" && text.trim())) {
+      throw Error("Нет корректного списка блокирующих находок");
+    }
+    return { status, result, blockingFindings };
   }
   if (reply?.status === "blocked" && typeof reply.reason === "string" && reply.reason.trim()) {
     return { status: "blocked", reason: reply.reason };
