@@ -5,7 +5,10 @@ const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 const prompt = process.argv.at(-1);
 const { ROOT, DECISION } = process.env;
 const id = prompt.match(/тикет (T\d+)/)[1];
-const ticket = JSON.parse(fs.readFileSync(ROOT + "/sample/tickets/" + id + ".json"));
+const directory = ROOT + "/sample/tickets/";
+const ticket = fs.readdirSync(directory).filter(name => name.endsWith(".json"))
+  .map(name => JSON.parse(fs.readFileSync(directory + name)))
+  .find(state => state.id === id);
 const run = ticket.runs.at(-1);
 
 function prepareBase(file) {
@@ -56,6 +59,12 @@ if (ticket.status === "in-progress") {
   }
   const status = ["move", "early", "late"].includes(DECISION) ? "approved" : DECISION;
   reply = { status, result: "reviewed" };
+  if (DECISION === "findings" && id === "T1") {
+    reply = { status: "approved", result: "reviewed",
+      inScope: ["R1. Уточнить проверку card-marker"], outOfScope: ["Добавить экспорт"] };
+  } else if (DECISION === "findings") {
+    reply.status = "approved";
+  }
 }
 console.log(JSON.stringify({ type: "thread.started", thread_id: run.runId }));
 console.log(JSON.stringify({ type: "item.completed",

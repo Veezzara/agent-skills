@@ -1,3 +1,4 @@
+import { saveReviewFindings } from "./findings.mjs";
 import { randomUUID } from "node:crypto";
 import { readPlan, saveTicketState, withPlanLock } from "./plan.mjs";
 import { scheduleTickets, selectAvailableTicket } from "./scheduler.mjs";
@@ -71,7 +72,7 @@ async function recordAgentRun(ticket, run, launch) {
   return { id: state.id, ...reply };
 }
 
-async function reviewTicket(directory, ticket, harness, ref) {
+async function reviewTicket(directory, ticket, harness, ref, tickets) {
   const { state } = ticket;
   let run, path, prompt;
   try {
@@ -85,9 +86,11 @@ async function reviewTicket(directory, ticket, harness, ref) {
   }
 
   try {
-    const reply = await recordAgentRun(ticket, run, () =>
-      runReviewer(path, state.id, prompt, run)
-    );
+    const reply = await recordAgentRun(ticket, run, async () => {
+      const review = await runReviewer(path, state.id, prompt, run);
+      if (review.status !== "blocked") saveReviewFindings(directory, tickets, state.id, review);
+      return review;
+    });
     if (reply.status === "approved") return mergeApprovedTicket(directory, ref, ticket, run);
   } finally {
     releaseReviewWorkspace(directory, path, run);
@@ -140,8 +143,10 @@ export function runLoop(planDirectory, harness, concurrency) {
     const tickets = readPlan(planDirectory);
     const ref = ensureTaskBranch(planDirectory);
     await scheduleTickets(tickets, concurrency, ticket => {
-      const action = ticket.state.status === "ready-for-review" ? reviewTicket : executeTicket;
-      return action(planDirectory, ticket, harness, ref);
+      if (ticket.state.status === "ready-for-review") {
+        return reviewTicket(planDirectory, ticket, harness, ref, tickets);
+      }
+      return executeTicket(planDirectory, ticket, harness, ref);
     });
     return { status: "idle" };
   });
