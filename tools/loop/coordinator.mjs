@@ -3,7 +3,7 @@ import { readPlan, saveTicketState, withPlanLock } from "./plan.mjs";
 import { scheduleTickets, selectAvailableTicket } from "./scheduler.mjs";
 import {
   applyMerge, createReviewWorkspace, createTicketWorkspace,
-  ensureTaskBranch, prepareMerge, removeReviewWorkspace,
+  checkResolution, ensureTaskBranch, prepareConflict, prepareMerge, removeReviewWorkspace,
 } from "./git.mjs";
 import {
   buildExecutorPrompt, buildReviewerPrompt, hasFinishedRun, runExecutor, runReviewer,
@@ -20,10 +20,10 @@ function blockTicket(ticket, reason) {
 
 function recordAssignment(ticket, run) {
   const { state } = ticket;
-  if (run.role === "executor") {
+  if (run.role === "executor" && state.status !== "conflict") {
     state.status = "in-progress";
     state.startedAt = new Date().toISOString();
-  } else {
+  } else if (run.role === "reviewer") {
     state.status = "review";
   }
   state.runs ??= [];
@@ -76,6 +76,7 @@ async function reviewTicket(directory, ticket, harness, ref) {
   let run, path, prompt;
   try {
     const merge = prepareMerge(directory, ref, state);
+    if (merge.conflict) return resolveConflict(directory, ticket, harness, merge);
     run = { runId: randomUUID(), harness, role: "reviewer", ...merge };
     prompt = buildReviewerPrompt(directory, ticket, merge);
     path = createReviewWorkspace(directory, merge.candidate);
@@ -87,7 +88,7 @@ async function reviewTicket(directory, ticket, harness, ref) {
     const reply = await recordAgentRun(ticket, run, () =>
       runReviewer(path, state.id, prompt, run)
     );
-    if (reply.status === "approved") mergeApprovedTicket(directory, ref, ticket, run);
+    if (reply.status === "approved") return mergeApprovedTicket(directory, ref, ticket, run);
   } finally {
     releaseReviewWorkspace(directory, path, run);
   }
@@ -103,12 +104,27 @@ function releaseReviewWorkspace(directory, path, run) {
 
 function mergeApprovedTicket(directory, ref, ticket, run) {
   try {
-    applyMerge(directory, ref, run);
+    const conflict = applyMerge(directory, ref, ticket.state.id, run);
+    if (conflict) return resolveConflict(directory, ticket, run.harness, conflict);
   } catch (error) {
     return blockTicket(ticket, error.message);
   }
   ticket.state.status = "done";
   saveTicketState(ticket);
+}
+
+// Продолжаем в занятом слоте планировщика, чтобы не назначить конфликт дважды.
+function resolveConflict(directory, ticket, harness, merge) {
+  const { state } = ticket;
+  state.status = "conflict";
+  prepareConflict(directory, state, merge);
+  const prompt = buildExecutorPrompt(directory, ticket);
+  const run = { runId: randomUUID(), harness, role: "executor" };
+  return recordAgentRun(ticket, run, async () => {
+    const reply = await runExecutor(state, prompt, run);
+    if (reply.status === "ready-for-review") checkResolution(directory, state, merge);
+    return reply;
+  });
 }
 
 export function runSingleTicket(planDirectory, harness) {

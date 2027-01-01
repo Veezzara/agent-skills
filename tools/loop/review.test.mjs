@@ -8,6 +8,20 @@ import { join } from "node:path";
 const task = "refs/heads/codex/loop/sample";
 const cli = join(import.meta.dirname, "cli.mjs");
 
+// Сдвигаем ветку между сохранением approved и настоящим git update-ref.
+function installBaseChange(cwd) {
+  const wrapper = `#!/bin/sh
+export PATH="$ORIGINAL_PATH"
+if [ "$1" = update-ref ] && [ "$2" = "$TASK_REF" ] && [ ! -e "$ROOT/moved" ]; then
+  grep -Eq '"status":[[:space:]]*"approved"' "$ROOT/sample/tickets/T1.json" || exit 1
+  git update-ref "$2" "$(cat "$ROOT/parallel")" "$4" || exit 1
+  touch "$ROOT/moved"
+fi
+exec git "$@"
+`;
+  writeFileSync(join(cwd, "git"), wrapper, { mode: 0o755 });
+}
+
 function createPlan() {
   const cwd = mkdtempSync(join(tmpdir(), "loop-review-"));
   const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -27,10 +41,11 @@ function createPlan() {
   add("T1");
   const read = id => JSON.parse(readFileSync(join(directory, id + ".json")));
   function run(decision) {
+    if (["move", "late"].includes(decision)) installBaseChange(cwd);
     execFileSync(process.execPath, [cli, directory, "codex"], {
       cwd, timeout: 15000,
       env: {
-        ...process.env, PATH: cwd + ":" + process.env.PATH,
+        ...process.env, ORIGINAL_PATH: process.env.PATH, PATH: cwd + ":" + process.env.PATH,
         XDG_STATE_HOME: cwd, ROOT: cwd, DECISION: decision, TASK_REF: task,
       },
     });
@@ -80,12 +95,56 @@ test("Loop переиспользует ветку задачи и сохран�
   assert.equal(git("rev-parse", task), base);
 });
 
-test("сдвиг базы исключает перезапись и done даже после одобрения", () => {
+test("чистый сдвиг базы сохраняет обе правки после одного ревью", () => {
   const { run, git } = createPlan();
   const ticket = run("move");
-  assert.equal(ticket.status, "blocked");
-  assert.equal(ticket.block.resumeStatus, "approved");
-  assert.equal(git("rev-parse", task), ticket.runs.at(-1).head);
+  assert.equal(ticket.status, "done");
+  assert.deepEqual(ticket.runs.map(run => run.role), ["executor", "reviewer"]);
+  assert.equal(git("show", task + ":other"), "parallel");
+  assert.equal(git("show", task + ":T1"), "change");
+  assert.equal(git("rev-parse", task + "^2"), ticket.runs[1].head);
+});
+
+for (const timing of ["early", "late"]) {
+  test("конфликт и ревью разрешения в исходном каталоге — " + timing, () => {
+    const { cwd, run, git } = createPlan();
+    const ticket = run(timing);
+    assert.equal(ticket.status, "done", ticket.block?.reason);
+    const initial = JSON.parse(readFileSync(join(cwd, "initial-T1")));
+    assert.deepEqual(ticket.workspace, initial.workspace);
+    assert.equal(ticket.startedAt, initial.startedAt);
+    const roles = timing === "early" ? ["executor"] : ["executor", "reviewer"];
+    assert.deepEqual(ticket.runs.map(run => run.role), [...roles, "executor", "reviewer"]);
+    const review = ticket.runs.at(-1);
+    assert.equal(review.base, readFileSync(join(cwd, "parallel"), "utf8"));
+    assert.equal(review.decision, "approved");
+    assert.equal(git("rev-parse", task), review.candidate);
+    assert.equal(git("show", task + ":T1"), "resolved");
+  });
+}
+
+test("rerere.autoupdate оставляет решение конфликта исполнителю и ревьюеру", () => {
+  const { cwd, git, run } = createPlan();
+  git("config", "rerere.enabled", "true");
+  git("config", "rerere.autoupdate", "true");
+  for (const branch of ["parallel", "change"]) {
+    git("switch", "-qc", branch, "main");
+    writeFileSync(join(cwd, "T1"), branch);
+    git("add", "T1");
+    git("commit", "-qm", branch);
+  }
+  assert.throws(() => git("merge", "parallel"), { status: 1 });
+  writeFileSync(join(cwd, "T1"), "cached");
+  git("commit", "-qam", "Record resolution");
+  git("switch", "-q", "main");
+
+  const ticket = run("late");
+  assert.equal(ticket.status, "done", ticket.block?.reason);
+  assert.deepEqual(ticket.runs.map(run => run.role), [
+    "executor", "reviewer", "executor", "reviewer",
+  ]);
+  assert.equal(git("show", task + ":T1"), "resolved");
+  assert.equal(git("config", "rerere.autoupdate"), "true");
 });
 
 test("при обновлении ветки задачи одобрение уже сохранено", () => {

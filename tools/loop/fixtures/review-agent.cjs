@@ -7,9 +7,34 @@ const { ROOT, DECISION } = process.env;
 const id = prompt.match(/тикет (T\d+)/)[1];
 const ticket = JSON.parse(fs.readFileSync(ROOT + "/sample/tickets/" + id + ".json"));
 const run = ticket.runs.at(-1);
+
+function prepareBase(file) {
+  const base = git("rev-parse", process.env.TASK_REF);
+  const hash = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+    input: "parallel", encoding: "utf8",
+  }).trim();
+  const tree = execFileSync("git", ["mktree"], {
+    input: `100644 blob ${hash}\t${file}\n`, encoding: "utf8",
+  }).trim();
+  const commit = git("commit-tree", tree, "-p", base, "-m", "parallel");
+  if (DECISION === "early") git("update-ref", process.env.TASK_REF, commit, base);
+  fs.writeFileSync(ROOT + "/parallel", commit);
+}
+
 let reply;
 if (ticket.status === "in-progress") {
+  fs.writeFileSync(ROOT + "/initial-" + id, JSON.stringify(ticket));
   fs.writeFileSync(id, "change");
+  if (DECISION === "early") prepareBase(id);
+  reply = { status: "ready-for-review", result: "implemented" };
+} else if (ticket.status === "conflict") {
+  if (!prompt.includes("конфликт") || !prompt.includes("implemented") ||
+      git("diff", "--name-only", "--diff-filter=U") !== id ||
+      git("rev-parse", "MERGE_HEAD") !== fs.readFileSync(ROOT + "/parallel", "utf8")) {
+    throw Error("Нет поручения или конфликта в рабочем каталоге");
+  }
+  fs.writeFileSync(id, "resolved");
+  git("add", id);
   reply = { status: "ready-for-review", result: "implemented" };
 } else {
   fs.writeFileSync(ROOT + "/review-" + id, process.cwd());
@@ -22,8 +47,15 @@ if (ticket.status === "in-progress") {
       ![base, candidate, "code-review", "spec-marker", "card-marker"].every(s => prompt.includes(s))) {
     throw Error("Некорректное поручение ревьюеру");
   }
-  if (DECISION === "move") git("update-ref", process.env.TASK_REF, run.head, base);
-  reply = { status: DECISION === "move" ? "approved" : DECISION, result: "reviewed" };
+  if (["move", "late"].includes(DECISION) && ticket.runs.length === 2) {
+    prepareBase(DECISION === "move" ? "other" : id);
+  }
+  if (fs.existsSync(ROOT + "/parallel") && DECISION !== "move" &&
+      fs.readFileSync(id, "utf8") === "resolved" && git("rev-parse", process.env.TASK_REF) !== base) {
+    throw Error("База обновлена до ревью разрешения");
+  }
+  const status = ["move", "early", "late"].includes(DECISION) ? "approved" : DECISION;
+  reply = { status, result: "reviewed" };
 }
 console.log(JSON.stringify({ type: "thread.started", thread_id: run.runId }));
 console.log(JSON.stringify({ type: "item.completed",

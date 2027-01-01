@@ -23,8 +23,13 @@ function buildSkillInvocation(name) {
 
 /** @param {import("./plan.mjs").Ticket} ticket */
 export function buildExecutorPrompt(planDirectory, { state, title, card }) {
+  const instruction = state.status === "conflict"
+    ? "Разреши конфликты слияния в текущем каталоге. Отметь решения через git add или git rm. " +
+      "Проверь результат. Оставь слияние открытым, Loop сам создаст коммит."
+    : "";
   return `${buildSkillInvocation("next-ticket")}
 Назначенный тикет ${state.id} «${title}»
+${instruction}
 
 Итоговый ответ только в JSON
 {"status":"ready-for-review","result":"Что сделано и как проверено"}

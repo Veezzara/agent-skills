@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmdirSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -52,7 +52,8 @@ function checkTicketWorkspace(directory, { workspace, id }) {
 
 function commitTicket({ workspace: { path }, id }) {
   git(path, "add", "-A");
-  if (git(path, "diff", "--cached", "--name-only")) {
+  const mergeHead = git(path, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD");
+  if (existsSync(mergeHead) || git(path, "diff", "--cached", "--name-only")) {
     git(path, "commit", "-qm", "Loop: " + id);
   }
   return git(path, "rev-parse", "HEAD");
@@ -63,16 +64,28 @@ function commitTicket({ workspace: { path }, id }) {
  * Коммиты ветки задачи, тикета и подготовленного результата соответственно.
  */
 
-/** @returns {Merge} */
+/** @typedef {{conflict: true, base: string, head: string}} Conflict */
+
+/** @returns {Merge | Conflict} */
 export function prepareMerge(directory, ref, state) {
   checkTicketWorkspace(directory, state);
-  const head = commitTicket(state);
+  return buildMerge(directory, ref, state.id, commitTicket(state));
+}
+
+/** @returns {Merge | Conflict} */
+function buildMerge(directory, ref, id, head) {
   const base = git(directory, "rev-parse", ref);
   if (head === base) return { base, head, candidate: base };
 
-  const tree = git(directory, "merge-tree", "--write-tree", base, head).split("\n")[0];
+  let tree;
+  try {
+    tree = git(directory, "merge-tree", "--write-tree", base, head).split("\n")[0];
+  } catch (error) {
+    if (error.status === 1) return { conflict: true, base, head };
+    throw error;
+  }
   const candidate = git(directory, "commit-tree", tree,
-    "-p", base, "-p", head, "-m", "Merge " + state.id);
+    "-p", base, "-p", head, "-m", "Merge " + id);
   return { base, head, candidate };
 }
 
@@ -87,7 +100,50 @@ export function removeReviewWorkspace(directory, path) {
   rmdirSync(dirname(path));
 }
 
-export function applyMerge(directory, ref, { base, candidate }) {
-  checkTaskBranch(directory, ref);
-  git(directory, "update-ref", ref, candidate, base);
+/** @returns {Conflict | undefined} При успешном обновлении конфликт отсутствует. */
+export function applyMerge(directory, ref, id, approved) {
+  let merge = approved;
+  while (true) {
+    checkTaskBranch(directory, ref);
+    try {
+      git(directory, "update-ref", ref, merge.candidate, merge.base);
+      return;
+    } catch (error) {
+      if (git(directory, "rev-parse", ref) === merge.base) throw error;
+    }
+    merge = buildMerge(directory, ref, id, approved.head);
+    if (merge.conflict) return merge;
+  }
+}
+
+function checkConflictWorkspace(directory, state, { head, base }) {
+  checkTicketWorkspace(directory, state);
+  const { path } = state.workspace;
+  if (git(path, "rev-parse", "HEAD") !== head || git(path, "rev-parse", "MERGE_HEAD") !== base) {
+    throw Error("Изменились участники слияния " + state.id);
+  }
+}
+
+export function prepareConflict(directory, state, merge) {
+  checkTicketWorkspace(directory, state);
+  const { path } = state.workspace;
+  if (git(path, "rev-parse", "HEAD") !== merge.head || git(path, "status", "--porcelain")) {
+    throw Error("Изменился рабочий каталог " + state.id);
+  }
+  try {
+    // Решение rerere остаётся в рабочем файле, исполнитель подтверждает его в индексе.
+    git(path, "merge", "--no-rerere-autoupdate", "--no-commit", "--no-ff", merge.base);
+  } catch (error) {
+    if (error.status !== 1 || !git(path, "ls-files", "-u")) throw error;
+    checkConflictWorkspace(directory, state, merge);
+    return;
+  }
+  throw Error("Не удалось воспроизвести конфликт " + state.id);
+}
+
+export function checkResolution(directory, state, merge) {
+  checkConflictWorkspace(directory, state, merge);
+  if (git(state.workspace.path, "ls-files", "-u")) {
+    throw Error("Остались неразрешённые конфликты " + state.id);
+  }
 }
