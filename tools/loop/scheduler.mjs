@@ -6,7 +6,7 @@ export function selectAvailableTicket(tickets, requestedId) {
   for (const ticket of tickets.values()) {
     const { status, blockedBy } = ticket.state;
     if (requestedId !== undefined && ticket.state.id !== requestedId) continue;
-    if (status !== "todo") continue;
+    if (status !== "todo" || ticket.state.block) continue;
 
     const dependenciesDone = blockedBy.every(id => tickets.get(id)?.state.status === "done");
     if (dependenciesDone) return ticket;
@@ -15,7 +15,11 @@ export function selectAvailableTicket(tickets, requestedId) {
 
 function selectNextAction(tickets) {
   for (const ticket of tickets.values()) {
-    if (ticket.state.status === "ready-for-review" && !ticket.state.fixFor) return ticket;
+    const { status, block, runs, fixFor } = ticket.state;
+    if (block) continue;
+    if (status === "ready-for-review" && !fixFor) return ticket;
+    const last = runs?.at(-1);
+    if (last?.stage === status && ["error", "blocked"].includes(last.outcome)) return ticket;
   }
   return selectAvailableTicket(tickets);
 }

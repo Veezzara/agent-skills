@@ -35,7 +35,7 @@ ${instruction}
 {"status":"ready-for-review","result":"Что сделано и как проверено"}
 {"status":"blocked","reason":"Причина и условие продолжения"}
 
-История попыток: ${JSON.stringify(state.runs ?? [])}
+История попыток: ${JSON.stringify(state.runs?.slice(0, -1) ?? [])}
 Карточка:
 ${card}
 
