@@ -15,6 +15,7 @@ export function selectAvailableTicket(tickets, requestedId) {
 
 function selectNextAction(tickets) {
   for (const ticket of tickets.values()) {
+    if (ticket.state.status === "approved") return ticket;
     if (ticket.state.status === "ready-for-review" && !ticket.state.fixFor) return ticket;
   }
   return selectAvailableTicket(tickets);

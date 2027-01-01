@@ -5,7 +5,8 @@ import { readPlan, saveTicketState, withPlanLock } from "./plan.mjs";
 import { scheduleTickets, selectAvailableTicket } from "./scheduler.mjs";
 import {
   applyMerge, createReviewWorkspace, createTicketWorkspace,
-  checkResolution, ensureTaskBranch, prepareConflict, prepareMerge, removeReviewWorkspace,
+  checkResolution, ensureTaskBranch, isMergeApplied,
+  prepareConflict, prepareMerge, removeReviewWorkspace,
 } from "./git.mjs";
 import {
   buildExecutorPrompt, buildReviewerPrompt, hasFinishedRun, runExecutor, runReviewer,
@@ -113,15 +114,35 @@ function releaseReviewWorkspace(directory, path, run) {
   }
 }
 
+function finishTicket(ticket) {
+  ticket.state.status = "done";
+  saveTicketState(ticket);
+}
+
+function recoverMerges(directory, ref, tickets) {
+  for (const ticket of tickets.values()) {
+    if (ticket.state.status !== "approved") continue;
+    const run = ticket.state.runs?.at(-1);
+    if (run?.role !== "reviewer" || run.decision !== "approved" ||
+        !run.base || !run.head || !run.candidate) {
+      blockTicket(ticket, "Нет данных одобренного слияния");
+      continue;
+    }
+    if (isMergeApplied(directory, ref, run)) finishTicket(ticket);
+  }
+}
+
 function mergeApprovedTicket(directory, ref, ticket, run, executor) {
   try {
-    const conflict = applyMerge(directory, ref, ticket.state.id, run);
+    const conflict = applyMerge(directory, ref, ticket.state.id, run, rebuilt => {
+      run.rebuilt = rebuilt;
+      saveTicketState(ticket);
+    });
     if (conflict) return resolveConflict(directory, ticket, executor, conflict);
   } catch (error) {
     return blockTicket(ticket, error.message);
   }
-  ticket.state.status = "done";
-  saveTicketState(ticket);
+  finishTicket(ticket);
 }
 
 // Продолжаем в занятом слоте планировщика, чтобы не назначить конфликт дважды.
@@ -150,7 +171,12 @@ export function runLoop(planDirectory, agents, concurrency) {
   return withPlanLock(planDirectory, async () => {
     const tickets = readPlan(planDirectory);
     const ref = ensureTaskBranch(planDirectory);
-    await scheduleTickets(tickets, concurrency, ticket => {
+    recoverMerges(planDirectory, ref, tickets);
+    await scheduleTickets(tickets, concurrency, async ticket => {
+      if (ticket.state.status === "approved") {
+        const run = ticket.state.runs.at(-1);
+        return mergeApprovedTicket(planDirectory, ref, ticket, run, agents.executor);
+      }
       if (ticket.state.status === "ready-for-review") {
         return reviewTicket(planDirectory, ticket, agents, ref, tickets);
       }

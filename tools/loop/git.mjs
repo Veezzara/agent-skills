@@ -100,19 +100,45 @@ export function removeReviewWorkspace(directory, path) {
   rmdirSync(dirname(path));
 }
 
+// Существование объекта не доказывает слияние. Проверяем достижимость
+// именно результата последней попытки, даже если ветка уже ушла вперёд.
+export function isMergeApplied(directory, ref, approved) {
+  const { base, candidate } = approved.rebuilt ?? approved;
+  // Без изменений candidate уже был в базе до update-ref. Повторяем CAS.
+  if (candidate === base) return false;
+  return isAncestor(directory, candidate, ref);
+}
+
+function isAncestor(directory, commit, ref) {
+  try {
+    git(directory, "merge-base", "--is-ancestor", commit, ref);
+    return true;
+  } catch (error) {
+    if (error.status === 1) return false;
+    throw error;
+  }
+}
+
 /** @returns {Conflict | undefined} При успешном обновлении конфликт отсутствует. */
-export function applyMerge(directory, ref, id, approved) {
-  let merge = approved;
+export function applyMerge(directory, ref, id, approved, saveRebuilt) {
+  let merge = approved.rebuilt ?? approved;
   while (true) {
     checkTaskBranch(directory, ref);
     try {
       git(directory, "update-ref", ref, merge.candidate, merge.base);
       return;
     } catch (error) {
-      if (git(directory, "rev-parse", ref) === merge.base) throw error;
+      const current = git(directory, "rev-parse", ref);
+      if (current === merge.base) throw error;
+      if (merge.candidate === merge.base && isAncestor(directory, merge.base, current)) {
+        // Пустое обновление подтверждаем на новой вершине без лишнего коммита.
+        merge = { base: current, candidate: current };
+        continue;
+      }
     }
     merge = buildMerge(directory, ref, id, approved.head);
     if (merge.conflict) return merge;
+    saveRebuilt({ base: merge.base, candidate: merge.candidate });
   }
 }
 
