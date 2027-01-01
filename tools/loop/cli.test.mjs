@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -11,7 +11,7 @@ const execute = promisify(execFile);
 const cli = join(import.meta.dirname, "cli.mjs");
 const claim = join(import.meta.dirname, "claim.mjs");
 
-function createPlan(limit) {
+function createPlan(limit, count = 10) {
   const cwd = mkdtempSync(join(tmpdir(), "loop-cli-"));
   execFileSync("git", ["clone", "-q", "--shared", join(import.meta.dirname, "../.."), cwd]);
   mkdirSync(join(cwd, "tickets"));
@@ -32,14 +32,14 @@ function createPlan(limit) {
   }
   add("Busy", "in-progress");
   add("Waiting", "todo", ["Busy"]);
-  const ids = Array.from({ length: 10 }, (_, index) => "T" + index);
+  const ids = Array.from({ length: count }, (_, index) => "T" + index);
   for (const id of ids) add(id);
   const read = id => JSON.parse(readFileSync(join(cwd, "tickets", id + ".json")));
   const run = async (...args) => {
     const { stdout } = await execute(process.execPath, args, { cwd, env, timeout: 15000 });
     return JSON.parse(stdout);
   };
-  return { cwd, ids, read, run };
+  return { cwd, env, ids, read, run };
 }
 
 for (const limit of [3, 2, 10]) {
@@ -97,4 +97,76 @@ test("некорректный лимит отклоняется до чтени
       cli, "missing", "codex", "--concurrency=" + value,
     ]), error => error.stderr.includes("положительное целое"));
   }
+});
+
+async function waitUntil(check) {
+  for (let i = 0; i < 150; i++) {
+    if (await check()) return;
+    await delay(30);
+  }
+  assert.fail("Не дождались " + check.name);
+}
+
+for (const finished of [false, true]) {
+  test("Перезапуск Loop " + (finished ? "после" : "до") + " завершения исполнителя", async () => {
+    const { cwd, env, read, run } = createPlan(10, 1);
+    const args = [cli, "tickets", "codex"];
+    // Исправление остаётся в ready-for-review без отдельного ревью.
+    writeFileSync(join(cwd, "tickets/T0.json"), JSON.stringify({ ...read("T0"), fixFor: "Busy" }));
+    const calls = () => readFileSync(join(cwd, "calls"), "utf8");
+    const release = () => writeFileSync(join(cwd, "release"), "");
+    const first = execute(process.execPath, args, { cwd, env, timeout: 15000 });
+    await waitUntil(function started() { return calls().length > 0; });
+    first.child.kill("SIGKILL");
+    await assert.rejects(first, { signal: "SIGKILL" });
+    const before = read("T0");
+    const { runId } = before.runs[0];
+    if (finished) {
+      release();
+      await waitUntil(async function published() {
+        const status = await run(join(import.meta.dirname, "../harness/cli.mjs"), "status", runId);
+        return status.state === "success";
+      });
+    }
+    const restart = execute(process.execPath, args, { cwd, env, timeout: 15000 });
+    if (!finished) {
+      await waitUntil(function lockedOrExited() {
+        return restart.child.exitCode !== null ||
+          spawnSync("flock", ["-n", "tickets", "true"], { cwd }).status === 1;
+      });
+      release();
+    }
+    await restart;
+    const after = read("T0");
+    assert.equal(after.status, "ready-for-review");
+    assert.equal(after.startedAt, before.startedAt);
+    assert.deepEqual(after.runs, [{
+      ...before.runs[0], sessionId: "session-T0", outcome: "success", result: before.workspace.path,
+    }]);
+    await run(...args);
+    assert.deepEqual(read("T0"), after);
+    assert.equal(calls(), "T0\n");
+  });
+}
+
+test("Перезапуск Loop продолжает ревью с тем же кандидатом", async () => {
+  const { cwd, env, read, run } = createPlan(10, 1);
+  const args = [cli, "tickets", "codex"];
+  env.PAUSE_REVIEW = "1";
+  writeFileSync(join(cwd, "release"), "");
+  const first = execute(process.execPath, args, { cwd, env, timeout: 15000 });
+  await waitUntil(function reviewing() { return existsSync(join(cwd, "reviews")); });
+  first.child.kill("SIGKILL");
+  await assert.rejects(first, { signal: "SIGKILL" });
+  const review = read("T0").runs.at(-1);
+  writeFileSync(join(cwd, "finish-review"), "");
+  await run(...args);
+  const after = read("T0");
+  assert.equal(after.status, "done");
+  assert.equal(after.runs.length, 2);
+  assert.equal(after.runs[1].runId, review.runId);
+  assert.equal(after.runs[1].decision, "approved");
+  assert.equal(after.runs[1].candidate, review.candidate);
+  assert.equal(readFileSync(join(cwd, "reviews"), "utf8"), review.reviewPath + "\n");
+  assert.ok(!existsSync(review.reviewPath));
 });

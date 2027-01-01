@@ -11,7 +11,17 @@ function reply(status, result) {
   console.log(JSON.stringify({ type: "turn.completed" }));
 }
 if (!ticket.runs.at(-1).runId) process.exit(1);
-if (ticket.status === "review") return reply("needs-fixes", "Замечание");
+if (ticket.status === "review") {
+  if (!process.env.PAUSE_REVIEW) return reply("needs-fixes", "Замечание");
+  fs.appendFileSync(ROOT + "/reviews", process.cwd() + "\n");
+  const pause = setInterval(() => {
+    if (!fs.existsSync(ROOT + "/finish-review")) return;
+    clearInterval(pause);
+    reply("approved", "Проверено");
+  }, 20);
+  setTimeout(() => process.exit(1), 8000).unref();
+  return;
+}
 if (ticket.status !== "in-progress") process.exit(1);
 fs.appendFileSync(ROOT + "/calls", id + "\n");
 // Первая группа ждёт разрешения теста. T0 ждёт ещё и старта следующей работы.

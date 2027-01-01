@@ -7,7 +7,7 @@ import {
   checkResolution, ensureTaskBranch, prepareConflict, prepareMerge, removeReviewWorkspace,
 } from "./git.mjs";
 import {
-  buildExecutorPrompt, buildReviewerPrompt, hasFinishedRun, runExecutor, runReviewer,
+  buildExecutorPrompt, buildReviewerPrompt, hasFinishedRun, observeAgent, startAgent,
 } from "./execution.mjs";
 
 /** @param {import("./plan.mjs").Ticket} ticket */
@@ -43,16 +43,27 @@ async function executeTicket(planDirectory, ticket, harness, ref) {
     return blockTicket(ticket, error.message);
   }
 
-  return recordAgentRun(ticket, run, () => runExecutor(state, prompt, run));
+  return processAgentRun(planDirectory, ticket, run, prompt);
 }
 
-async function recordAgentRun(ticket, run, launch) {
+/** При восстановлении prompt отсутствует — назначение уже записано. */
+async function processAgentRun(directory, ticket, run, prompt, tickets) {
   const { state } = ticket;
-  recordAssignment(ticket, run);
+  if (prompt !== undefined) recordAssignment(ticket, run);
 
   let reply;
   try {
-    reply = await launch();
+    if (prompt !== undefined) {
+      const cwd = run.reviewPath ?? state.workspace.path;
+      await startAgent(cwd, state.id, prompt, run);
+    }
+    reply = await observeAgent(run);
+    if (state.status === "conflict" && reply.status === "ready-for-review") {
+      checkResolution(directory, state, run);
+    }
+    if (run.role === "reviewer" && reply.status !== "blocked") {
+      saveReviewFindings(directory, tickets, state.id, reply);
+    }
   } catch (error) {
     run.result = error.message;
     return blockTicket(ticket, error.message);
@@ -74,34 +85,34 @@ async function recordAgentRun(ticket, run, launch) {
 
 async function reviewTicket(directory, ticket, harness, ref, tickets) {
   const { state } = ticket;
-  let run, path, prompt;
+  let run, prompt;
   try {
     const merge = prepareMerge(directory, ref, state);
     if (merge.conflict) return resolveConflict(directory, ticket, harness, merge);
     run = { runId: randomUUID(), harness, role: "reviewer", ...merge };
     prompt = buildReviewerPrompt(directory, ticket, merge);
-    path = createReviewWorkspace(directory, merge.candidate);
+    run.reviewPath = createReviewWorkspace(directory, merge.candidate);
   } catch (error) {
     return blockTicket(ticket, error.message);
   }
 
+  return processReview(directory, ticket, run, ref, tickets, prompt);
+}
+
+async function processReview(directory, ticket, run, ref, tickets, prompt) {
   try {
-    const reply = await recordAgentRun(ticket, run, async () => {
-      const review = await runReviewer(path, state.id, prompt, run);
-      if (review.status !== "blocked") saveReviewFindings(directory, tickets, state.id, review);
-      return review;
-    });
+    const reply = await processAgentRun(directory, ticket, run, prompt, tickets);
     if (reply.status === "approved") return mergeApprovedTicket(directory, ref, ticket, run);
   } finally {
-    releaseReviewWorkspace(directory, path, run);
+    if (run.reviewPath) releaseReviewWorkspace(directory, run);
   }
 }
 
-function releaseReviewWorkspace(directory, path, run) {
+function releaseReviewWorkspace(directory, run) {
   try {
-    if (hasFinishedRun(run.runId)) removeReviewWorkspace(directory, path);
+    if (hasFinishedRun(run.runId)) removeReviewWorkspace(directory, run);
   } catch (error) {
-    console.warn("Не удалось освободить каталог ревью " + path, error.message);
+    console.warn("Не удалось освободить каталог ревью " + run.reviewPath, error.message);
   }
 }
 
@@ -122,12 +133,23 @@ function resolveConflict(directory, ticket, harness, merge) {
   state.status = "conflict";
   prepareConflict(directory, state, merge);
   const prompt = buildExecutorPrompt(directory, ticket);
-  const run = { runId: randomUUID(), harness, role: "executor" };
-  return recordAgentRun(ticket, run, async () => {
-    const reply = await runExecutor(state, prompt, run);
-    if (reply.status === "ready-for-review") checkResolution(directory, state, merge);
-    return reply;
-  });
+  const run = { runId: randomUUID(), harness, role: "executor", base: merge.base, head: merge.head };
+  return processAgentRun(directory, ticket, run, prompt);
+}
+
+function resumeRuns(directory, tickets, ref) {
+  const resumed = [];
+  for (const ticket of tickets.values()) {
+    const { status, runs } = ticket.state;
+    const run = runs?.at(-1);
+    if (!run?.runId || run.outcome || run.result !== undefined) continue;
+    if (status === "review" && run.role === "reviewer") {
+      resumed.push(processReview(directory, ticket, run, ref, tickets));
+    } else if (["in-progress", "conflict"].includes(status) && run.role !== "reviewer") {
+      resumed.push(processAgentRun(directory, ticket, run));
+    }
+  }
+  return resumed;
 }
 
 export function runSingleTicket(planDirectory, harness) {
@@ -142,7 +164,8 @@ export function runLoop(planDirectory, harness, concurrency) {
   return withPlanLock(planDirectory, async () => {
     const tickets = readPlan(planDirectory);
     const ref = ensureTaskBranch(planDirectory);
-    await scheduleTickets(tickets, concurrency, ticket => {
+    const resumed = resumeRuns(planDirectory, tickets, ref);
+    await scheduleTickets(tickets, concurrency, resumed, ticket => {
       if (ticket.state.status === "ready-for-review") {
         return reviewTicket(planDirectory, ticket, harness, ref, tickets);
       }

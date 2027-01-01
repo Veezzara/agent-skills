@@ -13,8 +13,9 @@ import { join } from "node:path";
 /**
  * @typedef {object} AgentRun
  * @property {"executor"|"reviewer"} [role] В старых запусках исполнителя отсутствует.
- * @property {string} [base] Только у ревьюера — исходная версия ветки задачи.
- * @property {string} [head] Только у ревьюера — коммит тикета.
+ * @property {string} [base] Версия ветки задачи для ревью или разрешения конфликта.
+ * @property {string} [head] Коммит тикета для ревью или разрешения конфликта.
+ * @property {string} [reviewPath] Каталог ревью для освобождения после завершения запуска.
  * @property {string} [candidate] Только у ревьюера — проверяемый коммит.
  * @property {"approved"|"needs-fixes"} [decision] При явном решении ревьюера.
  * @property {string} runId

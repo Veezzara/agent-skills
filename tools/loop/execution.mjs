@@ -105,32 +105,21 @@ function parseReviewerReply(text) {
   throw Error("Нет корректного результата ревьюера");
 }
 
-/** @returns {Promise<ExecutorReply>} */
-export async function runExecutor(state, prompt, run) {
-  return parseExecutorReply(await runAgent(state.workspace.path, state.id, prompt, run));
-}
-
 export function hasFinishedRun(runId) {
   const { state } = readRun(runId);
   return state === "success" || state === "error";
 }
 
-export async function runReviewer(path, id, prompt, run) {
-  return parseReviewerReply(await runAgent(path, id, prompt, run));
-}
-
-/** @param {import("./plan.mjs").AgentRun} run Заполняем sessionId и отмечаем подтверждённый сбой. */
-async function runAgent(cwd, id, prompt, run) {
+export async function startAgent(cwd, id, prompt, run) {
   const { runId, harness } = run;
   await promisify(execFile)(process.execPath, [
     harnessCli, "run", harness, "--detached", "--run-id", runId,
     "--title", "Loop " + id, "--", prompt,
   ], { cwd });
-
-  return observeAgent(run);
 }
 
-async function observeAgent(run) {
+/** @param {import("./plan.mjs").AgentRun} run Заполняем sessionId и отмечаем подтверждённый сбой. */
+export async function observeAgent(run) {
   // Тот же интерфейс status и result, что в CLI harness, без процесса на каждый опрос.
   while (readRun(run.runId).state === "running") {
     await delay(200);
@@ -144,5 +133,7 @@ async function observeAgent(run) {
   if (response.state !== "success") {
     throw Error("Нет подтверждения завершения " + run.harness);
   }
-  return response.text;
+  return run.role === "reviewer"
+    ? parseReviewerReply(response.text)
+    : parseExecutorReply(response.text);
 }
