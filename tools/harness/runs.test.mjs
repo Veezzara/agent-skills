@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { RunStartError } from "./runs.mjs";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -68,6 +69,7 @@ for (const name of ["codex", "opencode"]) {
     const starts = await Promise.allSettled([start(id, "first"), start(id, "first")]);
     assert.equal(starts.filter(entry => entry.status === "fulfilled").length, 1);
     const duplicate = starts.find(entry => entry.status === "rejected");
+    assert.notEqual(duplicate.reason.code, RunStartError.exitCode);
     assert.match(duplicate.reason.stderr, /runId уже занят/);
     assert.equal((await call("status", id)).state, "running");
     const first = await result(id);

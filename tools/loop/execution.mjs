@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { readFileSync, existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { readRun } from "../harness/runs.mjs";
+import { readRun, RunStartError } from "../harness/runs.mjs";
 import { fileURLToPath } from "node:url";
 
 const harnessCli = fileURLToPath(new URL("../harness/cli.mjs", import.meta.url));
@@ -134,11 +134,21 @@ export async function runReviewer(path, id, prompt, run) {
 /** @param {import("./plan.mjs").AgentRun} run Заполняем sessionId и отмечаем подтверждённый сбой. */
 async function runAgent(cwd, id, prompt, run) {
   const { runId, harness } = run;
-  await promisify(execFile)(process.execPath, [
+  const args = [
     harnessCli, "run", harness, "--detached", "--run-id", runId,
     ...(run.model ? ["--model", run.model] : []),
     "--title", "Loop " + id, "--", prompt,
-  ], { cwd });
+  ];
+  try {
+    await promisify(execFile)(process.execPath, args, { cwd });
+  } catch (error) {
+    // Иной выход CLI возможен и после запуска worker.
+    if (error.code !== RunStartError.exitCode && error.syscall !== "spawn " + process.execPath) {
+      throw error;
+    }
+    run.outcome = "error";
+    throw Error(harness + ": " + (error.stderr?.trim() || error.message));
+  }
 
   return observeAgent(run);
 }

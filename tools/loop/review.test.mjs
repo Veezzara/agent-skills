@@ -61,7 +61,8 @@ function createPlan() {
       cwd, timeout: 15000,
       env: {
         ...process.env, ORIGINAL_PATH: process.env.PATH, PATH: cwd + ":" + process.env.PATH,
-        XDG_STATE_HOME: cwd, ROOT: cwd, DECISION: decision, TASK_REF: task,
+        XDG_STATE_HOME: decision === "fail-start" ? "/dev/null" : cwd,
+        ROOT: cwd, DECISION: decision, TASK_REF: task,
       },
     });
     return read("T1");
@@ -369,6 +370,43 @@ test("неизвестный исход запуска исполнителя и
   const unblocked = unblock(cwd, ticket);
   assert.deepEqual(run("approved"), unblocked);
 });
+
+for (const stage of ["in-progress", "review"]) {
+  test("сбой старта harness до запуска worker и возобновление " + stage, () => {
+    const { cwd, run } = createPlan();
+    const previous = run("fail-" + stage);
+    unblock(cwd, previous);
+    const ticket = run("fail-start");
+    assert.equal(ticket.status, "blocked");
+    assert.equal(ticket.block.resumeStatus, stage);
+    assert.match(ticket.block.reason, /ENOTDIR/);
+    const attempts = ticket.runs.slice(previous.runs.length);
+    assert.equal(attempts.length, 2);
+    assert.notEqual(attempts[0].runId, attempts[1].runId);
+    assert.equal(attempts[1].result, ticket.block.reason);
+    const last = previous.runs.at(-1);
+    for (const attempt of attempts) {
+      assert.equal(attempt.outcome, "error");
+      assert.match(attempt.result, /ENOTDIR/);
+      assert.equal(attempt.stage, stage);
+      assert.equal(attempt.reviewPath, last.reviewPath);
+      assert.equal(existsSync(join(cwd, "call-" + attempt.runId)), false);
+    }
+    const path = last.reviewPath ?? previous.workspace.path;
+    assert.equal(readFileSync(join(path, "partial"), "utf8"), path + "\n" + path + "\n");
+    assert.deepEqual(run("approved"), ticket);
+
+    unblock(cwd, ticket);
+    const resumed = run("approved");
+    assert.equal(resumed.status, "done", resumed.block?.reason);
+    assert.deepEqual(resumed.workspace, previous.workspace);
+    assert.deepEqual(resumed.runs.slice(0, ticket.runs.length), ticket.runs);
+    const next = resumed.runs[ticket.runs.length];
+    assert.equal(next.stage, stage);
+    assert.equal(next.reviewPath, last.reviewPath);
+    assert.equal(next.candidate, last.candidate);
+  });
+}
 
 for (const stage of ["in-progress", "review", "conflict"]) {
   test("два сбоя и явное возобновление этапа " + stage, () => {
