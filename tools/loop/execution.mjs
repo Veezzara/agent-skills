@@ -46,24 +46,6 @@ ${card}${context}
 ${buildSpecSection(planDirectory, card + context)}`;
 }
 
-/**
- * @typedef {{status: "ready-for-review", result: string} |
- *           {status: "blocked", reason: string}} ExecutorReply
- */
-
-/** @returns {ExecutorReply} */
-function parseExecutorReply(text) {
-  const reply = JSON.parse(text);
-  if (reply?.status === "ready-for-review" &&
-      typeof reply.result === "string" && reply.result.trim()) {
-    return { status: "ready-for-review", result: reply.result };
-  }
-  if (reply?.status === "blocked" && typeof reply.reason === "string" && reply.reason.trim()) {
-    return { status: "blocked", reason: reply.reason };
-  }
-  throw Error("Нет корректного результата исполнителя");
-}
-
 export function buildReviewerPrompt(planDirectory, { state, card }, { base, candidate }) {
   return `${buildSkillInvocation("code-review")}
 На ревью тикет ${state.id}
@@ -88,35 +70,6 @@ ${card}
 ${buildSpecSection(planDirectory, card)}`;
 }
 
-function parseFindings(items = []) {
-  if (!Array.isArray(items) || items.some(item => typeof item !== "string" || !item.trim())) {
-    throw Error("Некорректный список находок ревью");
-  }
-  return items.map(item => item.trim());
-}
-
-function parseReviewerReply(text) {
-  const reply = JSON.parse(text);
-  if (["approved", "needs-fixes"].includes(reply?.status) &&
-      typeof reply.result === "string" && reply.result.trim()) {
-    const review = {
-      status: reply.status,
-      result: reply.result,
-      inScope: parseFindings(reply.inScope),
-      outOfScope: parseFindings(reply.outOfScope),
-    };
-    if (reply.status === "needs-fixes") {
-      review.blockingFindings = parseFindings(reply.blockingFindings);
-      if (!review.blockingFindings.length) throw Error("Нет блокирующих находок");
-    }
-    return review;
-  }
-  if (reply?.status === "blocked" && typeof reply.reason === "string" && reply.reason.trim()) {
-    return { status: "blocked", reason: reply.reason };
-  }
-  throw Error("Нет корректного результата ревьюера");
-}
-
 export function hasFinishedRun(runId) {
   const { state } = readRun(runId);
   return state === "success" || state === "error";
@@ -130,6 +83,7 @@ export function startAgent(cwd, id, run, getPrompt, recovering) {
   const { runId } = run;
   if (recovering && isRunReserved(runId)) return false;
   if (!cwd) throw Error("Нет рабочего каталога для запуска " + runId);
+  if (run.repairOf && !run.sessionId) throw Error("Нет идентификатора сессии для исправления ответа");
   return launchAgent(cwd, id, run, getPrompt(), recovering);
 }
 
@@ -138,6 +92,7 @@ async function launchAgent(cwd, id, run, prompt, recovering) {
   try {
     await promisify(execFile)(process.execPath, [
       harnessCli, "run", harness, "--detached", "--run-id", runId,
+      ...(run.sessionId ? ["--session", run.sessionId] : []),
       ...(recovering ? ["--recover"] : []),
       ...(run.model ? ["--model", run.model] : []),
       "--title", "Loop " + id, "--", prompt,
@@ -159,6 +114,7 @@ async function launchAgent(cwd, id, run, prompt, recovering) {
 /**
  * @param {import("./plan.mjs").AgentRun} run Заполняем sessionId и отмечаем подтверждённый сбой.
  * @param {() => Promise<boolean>|false} [resume] Только для назначения из предыдущего запуска Loop.
+ * @returns {Promise<string>} Полный ответ успешно завершённого harness для проверки роли.
  */
 export async function observeAgent(run, resume) {
   let response;
@@ -184,7 +140,5 @@ export async function observeAgent(run, resume) {
   if (response.state !== "success") {
     throw Error("Нет подтверждения завершения " + run.harness);
   }
-  return run.role === "reviewer"
-    ? parseReviewerReply(response.text)
-    : parseExecutorReply(response.text);
+  return response.text;
 }

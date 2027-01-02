@@ -4,12 +4,13 @@ const { execFileSync } = require("node:child_process");
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 const prompt = process.argv.at(-1);
 const { ROOT } = process.env;
-const id = prompt.match(/тикет (T\d+)/)[1];
+const id = prompt.match(/тикет (T\d+)/)?.[1] ?? "T1";
 const directory = ROOT + "/sample/tickets/";
 const ticket = fs.readdirSync(directory).filter(name => name.endsWith(".json"))
   .map(name => JSON.parse(fs.readFileSync(directory + name)))
   .find(state => state.id === id);
 const run = ticket.runs.at(-1);
+const repairPrompt = prompt.startsWith("Предыдущий ответ не прошёл проверку:");
 const recovery = process.env.DECISION === "recovery";
 const DECISION = recovery ? (id === "T4" ? "early" : "fixes") : process.env.DECISION;
 if (recovery) {
@@ -102,15 +103,15 @@ if (DECISION === "blocked") {
   const expectedFiles = ticket.runs.some(attempt => attempt.role === "executor" &&
     attempt.outcome === "error") && DECISION !== "retry"
     ? id + "\npartial" : DECISION === "empty" ? "" : id;
-  if (ticket.status !== "review" || !run.runId || git("rev-parse", "HEAD") !== candidate ||
+  if (!repairPrompt && (ticket.status !== "review" || !run.runId || git("rev-parse", "HEAD") !== candidate ||
       git("diff", "--name-only", base, candidate) !== expectedFiles ||
-      ![base, candidate, "code-review", "spec-marker", "card-marker"].every(s => prompt.includes(s))) {
+      ![base, candidate, "code-review", "spec-marker", "card-marker"].every(s => prompt.includes(s)))) {
     throw Error("Некорректное поручение ревьюеру");
   }
-  if (["move", "late"].includes(DECISION) && ticket.runs.length === 2) {
+  if (!repairPrompt && ["move", "late"].includes(DECISION) && ticket.runs.length === 2) {
     prepareBase(DECISION === "move" ? "other" : id);
   }
-  if (fs.existsSync(ROOT + "/parallel") && DECISION !== "move" &&
+  if (!repairPrompt && fs.existsSync(ROOT + "/parallel") && DECISION !== "move" &&
       fs.readFileSync(id, "utf8") === "resolved" && git("rev-parse", process.env.TASK_REF) !== base) {
     throw Error("База обновлена до ревью разрешения");
   }
@@ -134,11 +135,12 @@ if (DECISION === "blocked") {
     reply.status = "approved";
   }
 }
+const sessionId = run.sessionId ?? run.runId;
 if (harness === "opencode") {
-  console.log(JSON.stringify({ type: "text", sessionID: run.runId, part: { text: JSON.stringify(reply) } }));
+  console.log(JSON.stringify({ type: "text", sessionID: sessionId, part: { text: JSON.stringify(reply) } }));
   console.log(JSON.stringify({ type: "step_finish", part: { reason: "stop" } }));
 } else {
-  console.log(JSON.stringify({ type: "thread.started", thread_id: run.runId }));
+  console.log(JSON.stringify({ type: "thread.started", thread_id: sessionId }));
   console.log(JSON.stringify({ type: "item.completed",
     item: { type: "agent_message", phase: "final_answer", text: JSON.stringify(reply) } }));
   console.log(JSON.stringify({ type: "turn.completed" }));

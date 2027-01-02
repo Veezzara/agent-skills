@@ -13,6 +13,7 @@ import {
 import {
   buildExecutorPrompt, buildReviewerPrompt, hasFinishedRun, observeAgent, startAgent,
 } from "./execution.mjs";
+import { buildRepairPrompt, MAX_REPAIR_REQUESTS, parseReply, ReplyError } from "./replies.mjs";
 
 /** @param {import("./plan.mjs").Ticket} ticket */
 function blockTicket(ticket, reason) {
@@ -45,6 +46,7 @@ function checkRecoveredWorkspace(directory, ticket, run, original) {
 function prepareAgentPrompt(directory, ticket, run, original, recovering, prompt) {
   try {
     if (recovering) checkRecoveredWorkspace(directory, ticket, run, original);
+    if (run.repairOf) return buildRepairPrompt(run.role, run.repairReason);
     if (run.role === "reviewer") return prompt ?? buildReviewerPrompt(directory, ticket, run);
     return buildExecutorPrompt(directory, ticket, original);
   } catch (error) {
@@ -74,17 +76,74 @@ async function executeTicket(planDirectory, tickets, ticket, executor, ref) {
   return processAgentRun(planDirectory, ticket, run, tickets);
 }
 
+function handleAgentError(directory, ticket, run, tickets, error) {
+  run.result = error.message;
+  if (run.outcome !== "error" || run.retryOf) return blockTicket(ticket, error.message);
+  const { result, outcome, sessionId, ...context } = run;
+  const retry = {
+    role: "executor", stage: ticket.state.status, ...context,
+    ...(run.repairOf ? { sessionId } : {}),
+    retryOf: run.runId, runId: randomUUID(),
+  };
+  recordAssignment(ticket, retry);
+  return processAgentRun(directory, ticket, retry, tickets, false);
+}
+
+function handleInvalidReply(directory, ticket, run, tickets, error) {
+  const { state } = ticket;
+  run.outcome = "invalid-reply";
+  run.result = error.message;
+  const role = run.role === "reviewer" ? "ревьюера" : "исполнителя";
+  if (!run.sessionId) {
+    const reason = `Не удалось запросить исправление ответа ${role}: нет идентификатора сессии. ` +
+      error.message;
+    return blockTicket(ticket, reason);
+  }
+  const attempt = run.repairAttempt ?? 0;
+  if (attempt >= MAX_REPAIR_REQUESTS) {
+    const reason = `Ответ ${role} не прошёл проверку после ${MAX_REPAIR_REQUESTS} ` +
+      `запросов на исправление: ${error.message}`;
+    return blockTicket(ticket, reason);
+  }
+  const {
+    result, outcome, sessionId, retryOf, repairOf, repairAttempt, repairReason, ...context
+  } = run;
+  const repair = {
+    role: "executor", stage: state.status, ...context,
+    runId: randomUUID(),
+    sessionId: run.sessionId,
+    repairOf: run.runId,
+    repairAttempt: attempt + 1,
+    repairReason: error.message,
+  };
+  // Предыдущий ответ и новое назначение сохраняются одной записью.
+  recordAssignment(ticket, repair);
+  return processAgentRun(directory, ticket, repair, tickets);
+}
+
 async function processAgentRun(directory, ticket, run, tickets, recovering = false, prompt) {
   const { state } = ticket;
   const original = state.fixFor ? tickets.get(state.fixFor) : undefined;
   const cwd = run.role === "reviewer" ? run.reviewPath : (original ?? ticket).state.workspace?.path;
-  let reply;
+  let text;
   try {
     const start = () => startAgent(cwd, state.id, run, () => {
       return prepareAgentPrompt(directory, ticket, run, original, recovering, prompt);
     }, recovering);
     const started = await start();
-    reply = await observeAgent(run, recovering && !started ? start : undefined);
+    text = await observeAgent(run, recovering && !started ? start : undefined);
+  } catch (error) {
+    return handleAgentError(directory, ticket, run, tickets, error);
+  }
+
+  let reply;
+  try {
+    reply = parseReply(run.role, text);
+  } catch (error) {
+    if (!(error instanceof ReplyError)) throw error;
+    return handleInvalidReply(directory, ticket, run, tickets, error);
+  }
+  try {
     if (state.status === "conflict" && reply.status === "ready-for-review") {
       checkResolution(directory, state, run);
     }
@@ -96,13 +155,7 @@ async function processAgentRun(directory, ticket, run, tickets, recovering = fal
     }
   } catch (error) {
     run.result = error.message;
-    if (run.outcome !== "error" || run.retryOf) return blockTicket(ticket, error.message);
-    const { result, outcome, sessionId, ...context } = run;
-    const retry = {
-      role: "executor", stage: state.status, ...context, retryOf: run.runId, runId: randomUUID(),
-    };
-    recordAssignment(ticket, retry);
-    return processAgentRun(directory, ticket, retry, tickets, false, prompt);
+    return blockTicket(ticket, error.message);
   }
   return recordReply(ticket, run, reply);
 }

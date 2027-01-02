@@ -27,8 +27,12 @@ import { join } from "node:path";
  * @property {string} harness
  * @property {string} [model] Отсутствует при выборе модели адаптером.
  * @property {string} [sessionId] Появляется при получении события с ID сессии.
- * @property {"success"|"blocked"|"error"|"preparation-error"} [outcome] Отсутствует, пока
- *   исход неизвестен. При preparation-error поручение не подготовлено, harness не запускался.
+ * @property {string} [repairOf] У запроса на исправление ответа — runId невалидной попытки.
+ * @property {number} [repairAttempt] Номер запроса на исправление, начиная с 1.
+ * @property {string} [repairReason] Ошибка проверки, которую нужно сообщить агенту.
+ * @property {"success"|"blocked"|"error"|"preparation-error"|"invalid-reply"} [outcome]
+ *   Отсутствует, пока исход неизвестен. При preparation-error поручение не подготовлено,
+ *   harness не запускался. При invalid-reply ответ получен, но не прошёл проверку формата.
  * @property {string} [result] Итоговый ответ или причина остановки.
  */
 

@@ -33,7 +33,7 @@ exec git "$@"
   writeFileSync(join(cwd, "git"), wrapper, { mode: 0o755 });
 }
 
-function createPlan(nodeOptions = [], environment = {}) {
+function createPlan(nodeOptions = [], environment = {}, fixture = "./fixtures/review-agent.cjs") {
   const cwd = mkdtempSync(join(tmpdir(), "loop-review-"));
   const env = { ...process.env, ...environment };
   const git = (...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
@@ -44,7 +44,7 @@ function createPlan(nodeOptions = [], environment = {}) {
   const directory = join(cwd, "sample/tickets");
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(cwd, "sample/spec.md"), "spec-marker");
-  const agent = readFileSync(new URL("./fixtures/review-agent.cjs", import.meta.url));
+  const agent = readFileSync(new URL(fixture, import.meta.url));
   writeFileSync(join(cwd, "codex"), agent, { mode: 0o755 });
   writeFileSync(join(cwd, "opencode"), agent, { mode: 0o755 });
   function add(id, blockedBy = [], status = "todo") {
@@ -834,3 +834,219 @@ test("Сквозной сценарий Loop от параллельного с�
     done: ids, blocked: [], unmetDependencies: [], outOfScope: [],
   });
 });
+
+function createReplyPlan(script, environment = {}, nodeOptions = []) {
+  return createPlan(nodeOptions, {
+    REPLY_SCRIPT: JSON.stringify(script),
+    ...environment,
+  }, "./fixtures/reply-agent.cjs");
+}
+
+function readReplyCalls(cwd) {
+  const path = join(cwd, "reply-calls.jsonl");
+  return readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+}
+
+for (const harness of ["codex", "opencode"]) {
+  test("Loop исправляет ответы обеих ролей в исходной сессии — " + harness, () => {
+    const { cwd, run, read, git } = createReplyPlan({
+      executor: [
+        {
+          kind: "before-json",
+          prefix: "Вот результат:\n",
+          reply: { status: "ready-for-review", result: "implemented" },
+        },
+        { kind: "json", reply: { status: "ready-for-review", result: "implemented" } },
+      ],
+      reviewer: [
+        { kind: "json", reply: { status: "approved" } },
+        {
+          kind: "markdown",
+          reply: { status: "approved", result: "reviewed", inScope: [], outOfScope: [] },
+        },
+      ],
+    });
+    const ticket = run(
+      "repair",
+      "--executor-harness", harness,
+      "--reviewer-harness", harness,
+    );
+    assert.equal(ticket.status, "done", ticket.block?.reason);
+    assert.deepEqual(ticket.runs.map(run => run.role), [
+      "executor", "executor", "reviewer", "reviewer",
+    ]);
+    assert.deepEqual(ticket.runs.map(run => run.outcome), [
+      "invalid-reply", "success", "invalid-reply", "success",
+    ]);
+    const [firstExecutor, secondExecutor, firstReviewer, secondReviewer] = ticket.runs;
+    assert.match(firstExecutor.result, /Некорректный JSON/);
+    assert.match(firstReviewer.result, /нужно непустое строковое поле result/);
+    assert.equal(secondExecutor.repairOf, firstExecutor.runId);
+    assert.equal(secondExecutor.repairAttempt, 1);
+    assert.equal(secondExecutor.sessionId, firstExecutor.sessionId);
+    assert.equal(secondReviewer.repairOf, firstReviewer.runId);
+    assert.equal(secondReviewer.repairAttempt, 1);
+    assert.equal(secondReviewer.sessionId, firstReviewer.sessionId);
+    assert.equal(git("show", task + ":T1"), "change");
+
+    const calls = readReplyCalls(cwd);
+    assert.equal(calls.length, 4);
+    const executorCalls = calls.filter(call => call.role === "executor");
+    const reviewerCalls = calls.filter(call => call.role === "reviewer");
+    assert.equal(executorCalls[1].runId, secondExecutor.runId);
+    assert.equal(executorCalls[1].prompt.includes(firstExecutor.result), true);
+    assert.match(executorCalls[1].prompt, /Верни прежний результат одним JSON-объектом/);
+    assert.match(executorCalls[1].prompt, /"ready-for-review"/);
+    assert.doesNotMatch(executorCalls[1].prompt, /next-ticket --autonomous/);
+    assert.equal(reviewerCalls[1].runId, secondReviewer.runId);
+    assert.equal(reviewerCalls[1].prompt.includes(firstReviewer.result), true);
+    assert.match(reviewerCalls[1].prompt, /"needs-fixes"/);
+    assert.doesNotMatch(reviewerCalls[1].prompt, /code-review --autonomous/);
+    if (harness === "codex") {
+      assert.ok(executorCalls[1].args.includes("resume"));
+      assert.ok(executorCalls[1].args.includes(firstExecutor.sessionId));
+      assert.ok(reviewerCalls[1].args.includes("resume"));
+      assert.ok(reviewerCalls[1].args.includes(firstReviewer.sessionId));
+    } else {
+      for (const [call, sessionId] of [
+        [executorCalls[1], firstExecutor.sessionId],
+        [reviewerCalls[1], firstReviewer.sessionId],
+      ]) {
+        const index = call.args.indexOf("--session");
+        assert.ok(index >= 0);
+        assert.equal(call.args[index + 1], sessionId);
+      }
+    }
+  });
+}
+
+test("второй запрос на исправление возвращает валидный ответ и сохраняет историю", () => {
+  const { cwd, run } = createReplyPlan({
+    executor: [
+      { kind: "prose", text: "Я всё сделал, вот результат без JSON." },
+      { kind: "json", reply: { status: "blocked" } },
+      { kind: "json", reply: { status: "ready-for-review", result: "implemented" } },
+    ],
+    reviewer: [
+      { kind: "json", reply: { status: "approved", result: "reviewed", inScope: [], outOfScope: [] } },
+    ],
+  });
+  const ticket = run("repair");
+  assert.equal(ticket.status, "done", ticket.block?.reason);
+  assert.deepEqual(ticket.runs.slice(0, 3).map(run => run.outcome), [
+    "invalid-reply", "invalid-reply", "success",
+  ]);
+  const [original, firstRepair, secondRepair] = ticket.runs;
+  assert.equal(firstRepair.repairAttempt, 1);
+  assert.equal(secondRepair.repairOf, firstRepair.runId);
+  assert.equal(secondRepair.repairAttempt, 2);
+  assert.equal(original.sessionId, firstRepair.sessionId);
+  assert.equal(original.sessionId, secondRepair.sessionId);
+  const executorCalls = readReplyCalls(cwd).filter(call => call.role === "executor");
+  assert.equal(executorCalls.length, 3);
+  assert.equal(executorCalls[1].prompt.includes(original.result), true);
+  assert.equal(executorCalls[2].prompt.includes(firstRepair.result), true);
+  assert.match(firstRepair.result, /нужно непустое строковое поле reason/);
+});
+
+test("валидный ответ blocked не вызывает запроса на исправление", () => {
+  const executor = createReplyPlan({
+    executor: [{ kind: "json", reply: { status: "blocked", reason: "Нужна спецификация" } }],
+  });
+  const blocked = executor.run("repair");
+  assert.equal(blocked.status, "blocked");
+  assert.equal(blocked.block.reason, "Нужна спецификация");
+  assert.deepEqual(blocked.runs.map(run => run.outcome), ["blocked"]);
+  assert.equal(readReplyCalls(executor.cwd).length, 1);
+
+  const reviewer = createReplyPlan({
+    executor: [{ kind: "json", reply: { status: "ready-for-review", result: "implemented" } }],
+    reviewer: [{ kind: "json", reply: { status: "blocked", reason: "Нет доступа" } }],
+  });
+  const reviewed = reviewer.run("repair");
+  assert.equal(reviewed.status, "blocked");
+  assert.equal(reviewed.block.reason, "Нет доступа");
+  assert.deepEqual(reviewed.runs.map(run => run.outcome), ["success", "blocked"]);
+  assert.equal(readReplyCalls(reviewer.cwd).length, 2);
+});
+
+test("невалидный ответ без sessionId блокирует тикет с причиной", () => {
+  const { cwd, run } = createReplyPlan({
+    executor: [{ kind: "prose", text: "Ответ без JSON." }],
+  }, { REPLY_SESSION: "omit" });
+  const ticket = run("repair");
+  assert.equal(ticket.status, "blocked");
+  assert.match(ticket.block.reason, /нет идентификатора сессии/);
+  assert.equal(ticket.runs.length, 1);
+  assert.equal(ticket.runs[0].outcome, "invalid-reply");
+  assert.equal(readReplyCalls(cwd).length, 1);
+});
+
+test("после трёх невалидных ответов тикет заблокирован с причиной", () => {
+  const { cwd, run, read } = createReplyPlan({
+    executor: [
+      { kind: "prose", text: "Ответ без JSON." },
+      { kind: "json", reply: { status: "unknown", result: "ok" } },
+      {
+        kind: "before-json",
+        prefix: "Результат:\n",
+        reply: { status: "ready-for-review", result: "implemented" },
+      },
+    ],
+  });
+  const ticket = run("repair");
+  assert.equal(ticket.status, "blocked");
+  assert.match(ticket.block.reason, /после 2 запросов на исправление/);
+  assert.match(ticket.block.reason, /Некорректный JSON/);
+  assert.equal(ticket.block.resumeStatus, "in-progress");
+  assert.equal(ticket.runs.length, 3);
+  assert.deepEqual(ticket.runs.map(run => run.outcome), [
+    "invalid-reply", "invalid-reply", "invalid-reply",
+  ]);
+  assert.deepEqual(ticket.runs.slice(1).map(run => run.repairAttempt), [1, 2]);
+  const calls = readReplyCalls(cwd);
+  assert.equal(calls.length, 3);
+  assert.equal(new Set(calls.map(call => call.sessionId)).size, 1);
+  run("repair");
+  assert.equal(readReplyCalls(cwd).length, 3);
+  assert.deepEqual(read("T1"), ticket);
+});
+
+for (const stopAttempt of [1, 2]) {
+  test("перезапуск Loop между запросами на исправление сохраняет лимит — " + stopAttempt, () => {
+    const hook = join(import.meta.dirname, "fixtures/stop-after-repair-assignment.cjs");
+    const { cwd, run, read } = createReplyPlan({
+      executor: [
+        { kind: "prose", text: "Ответ без JSON." },
+        { kind: "json", reply: { status: "other" } },
+        { kind: "json", reply: { status: "unknown" } },
+      ],
+    }, { STOP_REPAIR_ATTEMPT: String(stopAttempt) }, ["--require", hook]);
+    assert.throws(() => run("repair"), { signal: "SIGKILL" });
+    const interrupted = read("T1");
+    assert.equal(interrupted.status, "in-progress");
+    assert.equal(interrupted.runs.length, stopAttempt + 1);
+    const assigned = interrupted.runs.at(-1);
+    assert.equal(assigned.repairAttempt, stopAttempt);
+    assert.equal(assigned.outcome, undefined);
+    assert.equal(assigned.result, undefined);
+    assert.equal(readReplyCalls(cwd).length, stopAttempt);
+
+    const blocked = run("repair");
+    assert.equal(blocked.status, "blocked");
+    assert.match(blocked.block.reason, /после 2 запросов на исправление/);
+    assert.equal(blocked.runs.length, 3);
+    assert.equal(blocked.runs[stopAttempt].runId, assigned.runId);
+    assert.deepEqual(blocked.runs.map(run => run.outcome), [
+      "invalid-reply", "invalid-reply", "invalid-reply",
+    ]);
+    assert.deepEqual(blocked.runs.slice(1).map(run => run.repairAttempt), [1, 2]);
+    const calls = readReplyCalls(cwd);
+    assert.equal(calls.length, 3);
+    assert.equal(new Set(calls.map(call => call.sessionId)).size, 1);
+    assert.equal(calls[stopAttempt].runId, assigned.runId);
+    assert.equal(calls[stopAttempt].repairAttempt, stopAttempt);
+    run("repair");
+    assert.equal(readReplyCalls(cwd).length, 3);
+  });
+}
