@@ -175,13 +175,14 @@ test("Loop вливает проверенный коммит и открыва�
 });
 
 test("Loop переиспользует ветку задачи и сохраняет отказ без обновления базы", () => {
-  const { run, git } = createPlan();
+  const { run, git, read } = createPlan();
   git("branch", "codex/loop/sample");
   const base = git("rev-parse", task);
   git("commit", "--allow-empty", "-qm", "unrelated");
   const ticket = run("needs-fixes");
   assert.equal(git("merge-base", ticket.workspace.branch, "main"), base);
   assert.equal(ticket.status, "needs-fixes");
+  assert.equal(read("T2").status, "blocked");
   assert.equal(ticket.runs.at(-1).result, "reviewed");
   assert.equal(git("rev-parse", task), base);
 });
@@ -271,6 +272,27 @@ for (const decision of ["approved", "needs-fixes", "move", "error", "invalid", "
     assert.ok(existsSync(ticket.workspace.path));
   });
 }
+
+test("две блокирующие находки исправляются по очереди до общего ревью и слияния", () => {
+  const { cwd, run, git, read } = createPlan();
+  const ticket = run("fixes", ...roleOptions);
+  assert.match(readFileSync(join(cwd, "sample/backlog.md"), "utf8"), /T1.*Добавить экспорт/);
+  assert.equal(ticket.status, "done");
+  assert.deepEqual(ticket.runs.slice(1).map(run => run.decision), ["needs-fixes", "approved"]);
+  assert.equal(git("show", task + ":T1"), "change first second");
+  for (const id of ["T2", "T3"]) {
+    const fix = read(id);
+    checkCalls(cwd, fix, { harness: "opencode", model: "provider/build" });
+    assert.equal(fix.fixFor, "T1");
+    assert.deepEqual(fix.blockedBy, []);
+    assert.equal(fix.workspace, undefined);
+    assert.equal(fix.status, "done");
+    assert.deepEqual(fix.runs.map(run => run.role), ["executor"]);
+    const card = readFileSync(join(cwd, "sample/tickets", id + ".md"), "utf8");
+    assert.match(card, /\[T1\]\(T1\.md\)/);
+    assert.ok(card.includes(fix.runs[0].result));
+  }
+});
 
 test("одно ревью добавляет зависимый тикет и сохраняет внешнюю находку в карте", () => {
   const { cwd, add, run, git } = createPlan();

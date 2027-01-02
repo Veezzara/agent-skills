@@ -1,11 +1,12 @@
 import { selectExecutorSettings } from "./agents.mjs";
 import { saveReviewFindings } from "./findings.mjs";
 import { randomUUID } from "node:crypto";
+import { createFixTickets, getFixes } from "./fixes.mjs";
 import { readPlan, saveTicketState, withPlanLock } from "./plan.mjs";
 import { scheduleTickets, selectAvailableTicket } from "./scheduler.mjs";
 import {
-  applyMerge, createReviewWorkspace, createTicketWorkspace,
-  checkResolution, ensureTaskBranch, isMergeApplied,
+  applyMerge, checkResolution, checkTicketWorkspace, createReviewWorkspace,
+  createTicketWorkspace, ensureTaskBranch, isMergeApplied,
   prepareConflict, prepareMerge, removeReviewWorkspace,
 } from "./git.mjs";
 import {
@@ -39,18 +40,25 @@ function createExecutorRun(ticket, executor) {
   return { runId: randomUUID(), role: "executor", ...settings };
 }
 
-async function executeTicket(planDirectory, ticket, executor, ref) {
+async function executeTicket(planDirectory, tickets, ticket, executor, ref) {
   const { state } = ticket;
-  let run, prompt;
+  let run, prompt, workspace;
   try {
     run = createExecutorRun(ticket, executor);
-    prompt = buildExecutorPrompt(planDirectory, ticket);
-    state.workspace = createTicketWorkspace(planDirectory, run.runId, ref);
+    const original = tickets.get(state.fixFor);
+    prompt = buildExecutorPrompt(planDirectory, ticket, original);
+    if (state.fixFor) {
+      checkTicketWorkspace(planDirectory, original.state);
+      workspace = original.state.workspace;
+    } else {
+      workspace = createTicketWorkspace(planDirectory, run.runId, ref);
+      state.workspace = workspace;
+    }
   } catch (error) {
     return blockTicket(ticket, error.message);
   }
 
-  return recordAgentRun(ticket, run, () => runExecutor(state, prompt, run));
+  return recordAgentRun(ticket, run, () => runExecutor({ id: state.id, workspace }, prompt, run));
 }
 
 async function recordAgentRun(ticket, run, launch) {
@@ -79,7 +87,7 @@ async function recordAgentRun(ticket, run, launch) {
   return { id: state.id, ...reply };
 }
 
-async function reviewTicket(directory, ticket, agents, ref, tickets) {
+async function reviewTicket(directory, tickets, ticket, agents, ref) {
   const { state } = ticket;
   let run, path, prompt;
   try {
@@ -96,10 +104,13 @@ async function reviewTicket(directory, ticket, agents, ref, tickets) {
     const reply = await recordAgentRun(ticket, run, async () => {
       const review = await runReviewer(path, state.id, prompt, run);
       if (review.status !== "blocked") saveReviewFindings(directory, tickets, state.id, review);
+      if (review.status === "needs-fixes") {
+        createFixTickets(tickets, ticket, review.blockingFindings);
+      }
       return review;
     });
     if (reply.status === "approved") {
-      return mergeApprovedTicket(directory, ref, ticket, run, agents.executor);
+      return mergeApprovedTicket(directory, tickets, ticket, run, agents.executor, ref);
     }
   } finally {
     releaseReviewWorkspace(directory, path, run);
@@ -114,9 +125,12 @@ function releaseReviewWorkspace(directory, path, run) {
   }
 }
 
-function finishTicket(ticket) {
-  ticket.state.status = "done";
-  saveTicketState(ticket);
+function finishMergedTickets(tickets, ticket) {
+  // Пока исходный тикет approved, перезапуск может завершить запись исправлений.
+  for (const merged of [...getFixes(tickets, ticket.state.id), ticket]) {
+    merged.state.status = "done";
+    saveTicketState(merged);
+  }
 }
 
 function recoverMerges(directory, ref, tickets) {
@@ -128,11 +142,11 @@ function recoverMerges(directory, ref, tickets) {
       blockTicket(ticket, "Нет данных одобренного слияния");
       continue;
     }
-    if (isMergeApplied(directory, ref, run)) finishTicket(ticket);
+    if (isMergeApplied(directory, ref, run)) finishMergedTickets(tickets, ticket);
   }
 }
 
-function mergeApprovedTicket(directory, ref, ticket, run, executor) {
+function mergeApprovedTicket(directory, tickets, ticket, run, executor, ref) {
   try {
     const conflict = applyMerge(directory, ref, ticket.state.id, run, rebuilt => {
       run.rebuilt = rebuilt;
@@ -142,7 +156,7 @@ function mergeApprovedTicket(directory, ref, ticket, run, executor) {
   } catch (error) {
     return blockTicket(ticket, error.message);
   }
-  finishTicket(ticket);
+  finishMergedTickets(tickets, ticket);
 }
 
 // Продолжаем в занятом слоте планировщика, чтобы не назначить конфликт дважды.
@@ -161,9 +175,10 @@ function resolveConflict(directory, ticket, executor, merge) {
 
 export function runSingleTicket(planDirectory, harness) {
   return withPlanLock(planDirectory, () => {
-    const ticket = selectAvailableTicket(readPlan(planDirectory));
+    const tickets = readPlan(planDirectory);
+    const ticket = selectAvailableTicket(tickets);
     if (!ticket) return { status: "idle" };
-    return executeTicket(planDirectory, ticket, { harness });
+    return executeTicket(planDirectory, tickets, ticket, { harness });
   });
 }
 
@@ -175,12 +190,12 @@ export function runLoop(planDirectory, agents, concurrency) {
     await scheduleTickets(tickets, concurrency, async ticket => {
       if (ticket.state.status === "approved") {
         const run = ticket.state.runs.at(-1);
-        return mergeApprovedTicket(planDirectory, ref, ticket, run, agents.executor);
+        return mergeApprovedTicket(planDirectory, tickets, ticket, run, agents.executor, ref);
       }
-      if (ticket.state.status === "ready-for-review") {
-        return reviewTicket(planDirectory, ticket, agents, ref, tickets);
+      if (ticket.state.status === "todo") {
+        return executeTicket(planDirectory, tickets, ticket, agents.executor, ref);
       }
-      return executeTicket(planDirectory, ticket, agents.executor, ref);
+      return reviewTicket(planDirectory, tickets, ticket, agents, ref);
     });
     return { status: "idle" };
   });

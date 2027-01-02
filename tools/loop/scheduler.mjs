@@ -1,3 +1,5 @@
+import { getFixes } from "./fixes.mjs";
+
 /**
  * @param {Map<string, import("./plan.mjs").Ticket>} tickets
  * @param {string} [requestedId] Без ID подходит любой доступный тикет.
@@ -8,6 +10,13 @@ export function selectAvailableTicket(tickets, requestedId) {
     if (requestedId !== undefined && ticket.state.id !== requestedId) continue;
     if (status !== "todo") continue;
 
+    if (ticket.state.fixFor) {
+      const { fixFor } = ticket.state;
+      if (tickets.get(fixFor)?.state.status !== "needs-fixes") continue;
+      const fixes = getFixes(tickets, fixFor);
+      if (fixes.some(fix => fix.state.status === "in-progress")) continue;
+    }
+
     const dependenciesDone = blockedBy.every(id => tickets.get(id)?.state.status === "done");
     if (dependenciesDone) return ticket;
   }
@@ -15,8 +24,15 @@ export function selectAvailableTicket(tickets, requestedId) {
 
 function selectNextAction(tickets) {
   for (const ticket of tickets.values()) {
-    if (ticket.state.status === "approved") return ticket;
-    if (ticket.state.status === "ready-for-review" && !ticket.state.fixFor) return ticket;
+    const { id, status, fixFor } = ticket.state;
+    if (fixFor) continue;
+    if (status === "approved" || status === "ready-for-review") return ticket;
+    if (status === "needs-fixes") {
+      const fixes = getFixes(tickets, id);
+      if (fixes.length && fixes.every(fix => fix.state.status === "ready-for-review")) {
+        return ticket;
+      }
+    }
   }
   return selectAvailableTicket(tickets);
 }
