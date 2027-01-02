@@ -22,9 +22,15 @@ export function selectAvailableTicket(tickets, requestedId) {
   }
 }
 
+function canResume({ state }) {
+  const last = state.runs?.at(-1);
+  return !state.block && last?.stage === state.status &&
+    ["error", "blocked", "preparation-error"].includes(last.outcome);
+}
+
 function selectNextAction(tickets) {
   for (const ticket of tickets.values()) {
-    const { id, status, block, runs, fixFor } = ticket.state;
+    const { id, status, block, fixFor } = ticket.state;
     if (block) continue;
     if (status === "ready-for-review" && !fixFor) return ticket;
     if (!fixFor && status === "needs-fixes") {
@@ -33,9 +39,12 @@ function selectNextAction(tickets) {
         return ticket;
       }
     }
-    const last = runs?.at(-1);
-    if (last?.stage !== status) continue;
-    if (["error", "blocked", "preparation-error"].includes(last.outcome)) return ticket;
+    if (!canResume(ticket)) continue;
+    if (fixFor) {
+      const fixes = getFixes(tickets, fixFor);
+      if (fixes.some(fix => fix.state.status === "in-progress" && !canResume(fix))) continue;
+    }
+    return ticket;
   }
   return selectAvailableTicket(tickets);
 }
