@@ -474,3 +474,25 @@ for (const decision of ["findings", "fixes"]) {
     }
   });
 }
+
+test("обрыв после маркера и первой находки сохраняет карту до повторного старта", () => {
+  const { cwd, runWithNodeArgs, run, read } = createPlan();
+  const map = join(cwd, "sample/backlog.md");
+  const before = "# Задача\n\n## Находки вне спеки\n- T0 — Архив\n";
+  const after = "## План\nСм. tickets/\n";
+  writeFileSync(map, before + after);
+  const hook = join(import.meta.dirname, "fixtures/stop-during-backlog.cjs");
+  assert.throws(() => runWithNodeArgs(["--require", hook], "findings"), { status: 73 });
+  const interrupted = readFileSync(map, "utf8");
+  const runId = read("T1").runs.at(-1).runId;
+  const expected = before + `<!-- loop-review ${runId} -->\n` +
+    "- T1 — Добавить экспорт\n- T1 — Добавить импорт\n\n" + after;
+
+  for (let restart = 0; restart < 2; restart++) {
+    const source = run("findings");
+    assert.equal(source.status, "done");
+    assert.equal(readReviewResult(cwd).reviews, 1);
+    assert.equal(readFileSync(map, "utf8"), expected);
+  }
+  assert.equal(interrupted, before + after);
+});

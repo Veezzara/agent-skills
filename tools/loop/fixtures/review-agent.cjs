@@ -98,7 +98,7 @@ if (ticket.fixFor) {
   }
   if (DECISION === "findings" && id === "T1") {
     reply = { status: "approved", result: "reviewed",
-      inScope: ["R1. Уточнить проверку card-marker"], outOfScope: ["Добавить экспорт"] };
+      inScope: ["R1. Уточнить проверку card-marker"], outOfScope: ["Добавить экспорт", "Добавить импорт"] };
   } else if (DECISION === "findings") {
     reply.status = "approved";
   }

@@ -10,7 +10,8 @@ import {
   prepareConflict, prepareMerge, removeReviewWorkspace,
 } from "./git.mjs";
 import {
-  buildExecutorPrompt, buildReviewerPrompt, hasFinishedRun, observeAgent, startAgent,
+  buildExecutorPrompt, buildRecoveryPrompt, buildReviewerPrompt,
+  hasFinishedRun, observeAgent, startAgent,
 } from "./execution.mjs";
 
 /** @param {import("./plan.mjs").Ticket} ticket */
@@ -66,11 +67,11 @@ async function processAgentRun(directory, ticket, run, prompt, tickets) {
 
   let reply;
   try {
-    if (prompt !== undefined) {
-      const workspace = state.fixFor ? tickets.get(state.fixFor).state.workspace : state.workspace;
-      const cwd = run.reviewPath ?? workspace.path;
-      await startAgent(cwd, state.id, prompt, run);
-    }
+    const original = state.fixFor ? tickets.get(state.fixFor) : undefined;
+    const cwd = run.reviewPath ?? (original ?? ticket).state.workspace?.path;
+    await startAgent(cwd, state.id, run, () =>
+      prompt ?? buildRecoveryPrompt(directory, ticket, run, original)
+    );
     reply = await observeAgent(run);
     if (!reply) return { id: state.id, status: state.status };
     if (state.status === "conflict" && reply.status === "ready-for-review") {
@@ -189,7 +190,7 @@ function resumeRuns(directory, tickets, ref, executor) {
     if (status === "review" && run.role === "reviewer") {
       resumed.push(processReview(directory, ticket, run, ref, tickets, executor));
     } else if (["in-progress", "conflict"].includes(status) && run.role !== "reviewer") {
-      resumed.push(processAgentRun(directory, ticket, run));
+      resumed.push(processAgentRun(directory, ticket, run, undefined, tickets));
     }
   }
   return resumed;

@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { readFileSync, existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { readPublishedRun, readRun } from "../harness/runs.mjs";
+import { isRunReserved, readPublishedRun, readRun } from "../harness/runs.mjs";
 import { fileURLToPath } from "node:url";
 
 const harnessCli = fileURLToPath(new URL("../harness/cli.mjs", import.meta.url));
@@ -122,20 +122,36 @@ export function hasFinishedRun(runId) {
   return state === "success" || state === "error";
 }
 
-export async function startAgent(cwd, id, prompt, run) {
+export function buildRecoveryPrompt(directory, ticket, run, original) {
+  if (run.role === "reviewer") return buildReviewerPrompt(directory, ticket, run);
+  const state = { ...ticket.state, runs: ticket.state.runs.slice(0, -1) };
+  return buildExecutorPrompt(directory, { ...ticket, state }, original);
+}
+
+/** Восстанавливаем поручение только если harness ещё не занял runId. */
+export async function startAgent(cwd, id, run, getPrompt) {
   const { runId, harness } = run;
-  await promisify(execFile)(process.execPath, [
-    harnessCli, "run", harness, "--detached", "--run-id", runId,
-    ...(run.model ? ["--model", run.model] : []),
-    "--title", "Loop " + id, "--", prompt,
-  ], { cwd });
+  if (isRunReserved(runId)) return;
+  if (!cwd) throw Error("Нет рабочего каталога для запуска " + runId);
+  const prompt = getPrompt();
+  try {
+    await promisify(execFile)(process.execPath, [
+      harnessCli, "run", harness, "--detached", "--run-id", runId,
+      ...(run.model ? ["--model", run.model] : []),
+      "--title", "Loop " + id, "--", prompt,
+    ], { cwd });
+  } catch (error) {
+    // За время запуска CLI прежний launcher мог выиграть гонку за runId.
+    if (error.stderr?.trim() !== "runId уже занят: " + runId || !isRunReserved(runId)) {
+      throw error;
+    }
+  }
 }
 
 /** @param {import("./plan.mjs").AgentRun} run Заполняем sessionId и отмечаем подтверждённый сбой. */
 export async function observeAgent(run) {
   // Тот же интерфейс status и result, что в CLI harness, без процесса на каждый опрос.
-  // Loop мог остановиться ещё до первой записи harness. Без признаков запуска
-  // оставляем назначение для следующей сверки, не занимая слот навсегда.
+  // Если после резервирования launcher не опубликовал запись, повтор небезопасен.
   const deadline = Date.now() + 5000;
   let response;
   while (true) {

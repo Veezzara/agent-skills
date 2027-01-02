@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createTicket } from "./plan.mjs";
 
@@ -43,6 +44,15 @@ ${finding}
   tickets.set(id, ticket);
 }
 
+function publishBacklog(path, content) {
+  const temporaryPath = path + "." + randomUUID() + ".tmp";
+  writeFileSync(temporaryPath, content, {
+    flag: "wx",
+    mode: statSync(path, { throwIfNoEntry: false })?.mode,
+  });
+  renameSync(temporaryPath, path);
+}
+
 function appendExternalFindings(directory, sourceId, runId, findings) {
   const path = join(directory, "../backlog.md");
   const card = existsSync(path) ? readFileSync(path, "utf8") : "";
@@ -58,7 +68,7 @@ function appendExternalFindings(directory, sourceId, runId, findings) {
   let prefix = card.slice(0, end);
   if (prefix && !prefix.endsWith("\n")) prefix += "\n";
   if (!section) prefix += (prefix ? "\n" : "") + heading + "\n";
-  writeFileSync(path, prefix + marker + "\n" + entries.join("\n") + "\n\n" + card.slice(end));
+  publishBacklog(path, prefix + marker + "\n" + entries.join("\n") + "\n\n" + card.slice(end));
 }
 
 /**

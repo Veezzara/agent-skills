@@ -4,6 +4,11 @@ const { ROOT, DELAY_RECORD } = process.env;
 
 const rename = fs.renameSync;
 fs.renameSync = (source, target) => {
+  if (DELAY_RECORD === "assignment" && target.endsWith("/T0.json")) {
+    rename(source, target);
+    process.kill(process.pid, "SIGKILL");
+    return;
+  }
   if (target.endsWith("/" + DELAY_RECORD + ".json")) {
     fs.writeFileSync(ROOT + "/publishing", "");
     const signal = new Int32Array(new SharedArrayBuffer(4));

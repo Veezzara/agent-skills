@@ -109,12 +109,14 @@ async function waitUntil(check) {
 }
 
 for (const stage of [
+  "до запуска harness",
   "до первой записи harness",
   "до публикации PID",
   "до завершения исполнителя",
   "после завершения исполнителя",
 ]) {
   test("Перезапуск Loop " + stage, async () => {
+    const assigned = stage === "до запуска harness";
     const unpublished = stage === "до первой записи harness";
     const publishing = unpublished || stage === "до публикации PID";
     const finished = stage === "после завершения исполнителя";
@@ -132,18 +134,25 @@ for (const stage of [
     writeFileSync(join(cwd, "tickets/T0.json"), JSON.stringify({ ...read("T0"), fixFor: "Busy" }));
     const calls = () => readFileSync(join(cwd, "calls"), "utf8");
     const release = () => writeFileSync(join(cwd, "release"), "");
-    if (publishing) {
-      env.DELAY_RECORD = unpublished ? "launcher" : "process";
+    if (assigned || publishing) {
+      env.DELAY_RECORD = assigned ? "assignment" : unpublished ? "launcher" : "process";
       env.NODE_OPTIONS = "--require=" + join(import.meta.dirname, "fixtures/delay-process.cjs");
     }
     const first = execute(process.execPath, args, { cwd, env, timeout: 15000 });
-    await waitUntil(function started() {
-      return publishing ? existsSync(join(cwd, "publishing")) : calls().length > 0;
-    });
-    first.child.kill("SIGKILL");
+    if (!assigned) {
+      await waitUntil(function started() {
+        return publishing ? existsSync(join(cwd, "publishing")) : calls().length > 0;
+      });
+      first.child.kill("SIGKILL");
+    }
+    delete env.DELAY_RECORD;
     await assert.rejects(first, { signal: "SIGKILL" });
     const before = read("T0");
     const { runId } = before.runs[0];
+    if (assigned) {
+      assert.equal(calls(), "");
+      assert.ok(!existsSync(join(cwd, "agent-skills/harness", runId)));
+    }
     if (finished) {
       release();
       await waitUntil(async function published() {
@@ -159,23 +168,16 @@ PATH="$ORIGINAL_PATH" flock "$@" || exit $?
 touch "$ROOT/locked"
 `, { mode: 0o755 });
     }
-    let restart = run(...args);
+    const restart = run(...args);
     if (!finished) {
       await waitUntil(function locked() { return existsSync(join(cwd, "locked")); });
       if (publishing) {
         await waitUntil(function observed() { return existsSync(join(cwd, "observed")); });
-        if (unpublished) {
-          assert.equal((await restart).status, "idle");
-          assert.deepEqual(read("T0"), before);
-        } else {
+        if (!unpublished) {
           const harness = join(import.meta.dirname, "../harness/cli.mjs");
           assert.equal((await run(harness, "status", runId)).state, "running");
         }
         writeFileSync(join(cwd, "publish"), "");
-        if (unpublished) {
-          await waitUntil(function started() { return calls().length > 0; });
-          restart = run(...args);
-        }
       }
       release();
     }

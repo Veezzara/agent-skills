@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -74,6 +74,11 @@ export function readPublishedRun(runId, includeText = false) {
   if (!result) return { runId, state: running ? "running" : "unknown" };
   const { text, ...status } = result;
   return { runId, ...(includeText ? result : status) };
+}
+
+/** Каталог резервируется атомарно ещё до первой публикации launcher. */
+export function isRunReserved(runId) {
+  return lstatSync(runDirectory(runId), { throwIfNoEntry: false }) !== undefined;
 }
 
 function reserveRun(runId) {
