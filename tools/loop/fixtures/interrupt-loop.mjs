@@ -20,19 +20,21 @@ fs.renameSync = (from, to) => {
 
 // На повторном старте отпускаем живого агента только при чтении его результата.
 fs.readFileSync = (path, ...args) => {
-  if (String(path).endsWith("/result.json")) {
-    if (fs.existsSync(ROOT + "/waiting")) {
-      const runId = readFileSync(ROOT + "/waiting", "utf8");
-      if (path.endsWith("/" + runId + "/result.json")) {
-        if (point !== "restart") stop();
-        fs.writeFileSync(ROOT + "/observed", runId);
-      }
-    }
-    if (point === "review" && fs.existsSync(path)) {
-      const ticket = JSON.parse(readFileSync(directory + "T1.json"));
-      if (ticket.status === "review") stop();
+  if (!String(path).endsWith("/result.json")) return readFileSync(path, ...args);
+
+  if (fs.existsSync(ROOT + "/waiting")) {
+    const runId = readFileSync(ROOT + "/waiting", "utf8");
+    if (path.endsWith("/" + runId + "/result.json")) {
+      if (point !== "restart") stop();
+      fs.writeFileSync(ROOT + "/observed", runId);
     }
   }
-  return readFileSync(path, ...args);
+
+  const result = readFileSync(path, ...args);
+  if (point === "review") {
+    const ticket = JSON.parse(readFileSync(directory + "T1.json"));
+    if (ticket.status === "review") stop();
+  }
+  return result;
 };
 syncBuiltinESMExports();
