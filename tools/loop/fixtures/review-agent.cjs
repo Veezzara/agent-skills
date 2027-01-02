@@ -24,12 +24,22 @@ function prepareBase(file) {
     input: `100644 blob ${hash}\t${file}\n`, encoding: "utf8",
   }).trim();
   const commit = git("commit-tree", tree, "-p", base, "-m", "parallel");
-  if (DECISION === "early") git("update-ref", process.env.TASK_REF, commit, base);
+  if (["early", "fail-conflict"].includes(DECISION)) git("update-ref", process.env.TASK_REF, commit, base);
   fs.writeFileSync(ROOT + "/parallel", commit);
 }
 
 let reply;
-if (ticket.fixFor) {
+if (DECISION === "retry" && ticket.runs.at(-2)?.outcome !== "error") {
+  fs.writeFileSync(ROOT + "/retry-" + ticket.status, process.cwd());
+  process.exit(1);
+}
+if (id === "T1" && DECISION === "fail-" + ticket.status) {
+  fs.appendFileSync("partial", process.cwd() + "\n");
+  process.exit(1);
+}
+if (DECISION === "blocked") {
+  reply = { status: "blocked", reason: "Нужна спецификация" };
+} else if (ticket.fixFor) {
   const original = JSON.parse(fs.readFileSync(ROOT + "/sample/tickets/T1.json"));
   const previous = fs.readFileSync("T1", "utf8");
   const finding = previous === "change" ? "first" : "second";
@@ -53,8 +63,9 @@ if (ticket.fixFor) {
   if (DECISION === "needs-fixes") reply = { status: "blocked", reason: "Нет доступа" };
 } else if (ticket.status === "in-progress") {
   fs.writeFileSync(ROOT + "/initial-" + id, JSON.stringify(ticket));
+  if (DECISION === "unknown-executor") process.exit(0);
   if (DECISION !== "empty") fs.writeFileSync(id, "change");
-  if (DECISION === "early") prepareBase(id);
+  if (["early", "fail-conflict"].includes(DECISION)) prepareBase(id);
   reply = { status: "ready-for-review", result: "implemented" };
 } else if (ticket.status === "conflict") {
   if (!prompt.includes("конфликт") || !prompt.includes("implemented") ||
@@ -71,8 +82,11 @@ if (ticket.fixFor) {
   if (DECISION === "error") process.exit(1);
   if (DECISION === "unknown") process.exit(0);
   const { base, candidate } = run;
+  const expectedFiles = ticket.runs.some(attempt => attempt.role === "executor" &&
+    attempt.outcome === "error") && DECISION !== "retry"
+    ? id + "\npartial" : DECISION === "empty" ? "" : id;
   if (ticket.status !== "review" || !run.runId || git("rev-parse", "HEAD") !== candidate ||
-      git("diff", "--name-only", base, candidate) !== (DECISION === "empty" ? "" : id) ||
+      git("diff", "--name-only", base, candidate) !== expectedFiles ||
       ![base, candidate, "code-review", "spec-marker", "card-marker"].every(s => prompt.includes(s))) {
     throw Error("Некорректное поручение ревьюеру");
   }
@@ -83,7 +97,8 @@ if (ticket.fixFor) {
       fs.readFileSync(id, "utf8") === "resolved" && git("rev-parse", process.env.TASK_REF) !== base) {
     throw Error("База обновлена до ревью разрешения");
   }
-  const status = ["move", "early", "late", "empty"].includes(DECISION) ? "approved" : DECISION;
+  const status = ["move", "early", "late", "empty", "retry"].includes(DECISION) || DECISION.startsWith("fail-")
+    ? "approved" : DECISION;
   reply = { status, result: "reviewed" };
   if (DECISION === "needs-fixes") reply.blockingFindings = ["first"];
   if (DECISION === "fixes") {

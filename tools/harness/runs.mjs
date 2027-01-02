@@ -67,31 +67,48 @@ export function readRun(runId, includeText = false) {
   return { runId, ...(includeText ? result : status) };
 }
 
+// Только подтверждённый отказ до запуска worker. Занятый runId может быть активен.
+export class RunStartError extends Error {
+  static exitCode = 73;
+}
+
 function reserveRun(runId) {
   const directory = runDirectory(runId);
-  mkdirSync(dirname(directory), { recursive: true, mode: 0o700 });
   try {
+    mkdirSync(dirname(directory), { recursive: true, mode: 0o700 });
     mkdirSync(directory, { mode: 0o700 });
   } catch (error) {
-    if (error.code === "EEXIST") throw Error("runId уже занят: " + runId);
-    throw error;
+    if (error.code === "EEXIST" && error.path === directory) {
+      throw Error("runId уже занят: " + runId);
+    }
+    throw new RunStartError(error.message, { cause: error });
   }
 
   return directory;
 }
 
+function recordStartFailure(directory, runId, reason) {
+  const result = { state: "error", reason };
+  try {
+    publishRecord(directory, "result", result);
+  } catch (error) {
+    throw new RunStartError(reason + ": " + error.message, { cause: error });
+  }
+  return { runId, ...result };
+}
+
 export async function startRun(runId, harness, command, sessionId) {
   const directory = reserveRun(runId);
   // Канал готовности закрывается после публикации PID. От читателя worker не зависит.
-  const child = spawn(process.execPath, [worker, directory, harness, sessionId ?? "", ...command], {
-    detached: true,
-    stdio: ["ignore", "ignore", "ignore", "pipe"],
-  });
+  let child;
   try {
+    child = spawn(process.execPath, [worker, directory, harness, sessionId ?? "", ...command], {
+      detached: true,
+      stdio: ["ignore", "ignore", "ignore", "pipe"],
+    });
     await once(child, "spawn");
   } catch (error) {
-    publishRecord(directory, "result", { state: "error", reason: error.message });
-    return readRun(runId);
+    return recordStartFailure(directory, runId, error.message);
   }
   child.unref();
   await once(child.stdio[3].resume(), "end");

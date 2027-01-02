@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
-import { readRun, startRun } from "./runs.mjs";
+import { readRun, RunStartError, startRun } from "./runs.mjs";
 import harnesses, { getHarness } from "./adapters/index.mjs";
 
 function probe(harness) {
@@ -87,5 +87,5 @@ async function main() {
 
 main().catch((error) => {
   console.error(error.message);
-  process.exitCode = 1;
+  process.exitCode = error instanceof RunStartError ? RunStartError.exitCode : 1;
 });

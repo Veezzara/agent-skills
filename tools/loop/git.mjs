@@ -95,6 +95,14 @@ export function createReviewWorkspace(directory, candidate) {
   return path;
 }
 
+export function checkReviewWorkspace(directory, path, candidate) {
+  if (!path || commonGitDirectory(path) !== commonGitDirectory(directory) ||
+      realpathSync(git(path, "rev-parse", "--show-toplevel")) !== realpathSync(path) ||
+      git(path, "branch", "--show-current") || git(path, "rev-parse", "HEAD") !== candidate) {
+    throw Error("Изменился рабочий каталог ревью " + path);
+  }
+}
+
 export function removeReviewWorkspace(directory, path) {
   git(directory, "worktree", "remove", path);
   rmdirSync(dirname(path));
@@ -144,7 +152,7 @@ export function applyMerge(directory, ref, id, approved, saveRebuilt) {
   }
 }
 
-function checkConflictWorkspace(directory, state, { head, base }) {
+export function checkConflictWorkspace(directory, state, { head, base }) {
   checkTicketWorkspace(directory, state);
   const { path } = state.workspace;
   if (git(path, "rev-parse", "HEAD") !== head || git(path, "rev-parse", "MERGE_HEAD") !== base) {
