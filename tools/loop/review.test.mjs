@@ -687,6 +687,7 @@ function checkInterruption({ cwd, read, git }, point, pause) {
   if (point === "assignment") assert.ok(!existsSync(record));
   if (point === "review") {
     assert.equal(source.status, "review");
+    assert.equal(source.runs.length, 2);
     assert.equal(JSON.parse(readFileSync(join(record, "result.json"))).state, "success");
   }
   if (point === "findings") {
@@ -708,6 +709,31 @@ function checkInterruption({ cwd, read, git }, point, pause) {
   }
   return source;
 }
+
+test("Фикстура останавливает Loop на T1-2 при публикации результата в момент чтения", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "loop-interrupt-"));
+  const tickets = join(cwd, "sample/tickets");
+  mkdirSync(tickets, { recursive: true });
+  writeFileSync(join(tickets, "T1.json"), JSON.stringify({ status: "review" }));
+  writeFileSync(join(cwd, "point"), "review");
+  mkdirSync(join(cwd, "T1-2"));
+  const interrupt = new URL("./fixtures/interrupt-loop.mjs", import.meta.url);
+  const script = `
+    import fs from "node:fs";
+    const result = "T1-2/result.json";
+    const { readFileSync } = fs;
+    fs.readFileSync = (path, ...args) => {
+      if (path === result) fs.writeFileSync(path, '{"state":"success"}');
+      return readFileSync(path, ...args);
+    };
+    await import(${JSON.stringify(interrupt.href)});
+    fs.readFileSync(result, "utf8");
+  `;
+  assert.throws(() => execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd, env: { ...process.env, ROOT: cwd },
+  }), { signal: "SIGKILL" });
+  assert.ok(existsSync(join(cwd, "T1-2/result.json")));
+});
 
 test("Обычный перезапуск Loop даёт тот же результат на каждом этапе плана", async t => {
   const control = createRecoveryPlan();
