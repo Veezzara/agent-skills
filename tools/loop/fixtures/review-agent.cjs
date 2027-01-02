@@ -3,13 +3,28 @@ const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 const prompt = process.argv.at(-1);
-const { ROOT, DECISION } = process.env;
+const { ROOT } = process.env;
 const id = prompt.match(/тикет (T\d+)/)[1];
 const directory = ROOT + "/sample/tickets/";
 const ticket = fs.readdirSync(directory).filter(name => name.endsWith(".json"))
   .map(name => JSON.parse(fs.readFileSync(directory + name)))
   .find(state => state.id === id);
 const run = ticket.runs.at(-1);
+const recovery = process.env.DECISION === "recovery";
+const DECISION = recovery ? (id === "T4" ? "early" : "fixes") : process.env.DECISION;
+if (recovery) {
+  fs.appendFileSync(ROOT + "/calls", run.runId + "\n");
+  if (process.env.PAUSE_RUN === id + "-" + ticket.runs.length) {
+    fs.writeFileSync(ROOT + "/waiting", run.runId);
+    const signal = new Int32Array(new SharedArrayBuffer(4));
+    const deadline = Date.now() + 10000;
+    while (!fs.existsSync(ROOT + "/observed")) {
+      if (Date.now() >= deadline) throw Error("Loop не возобновил наблюдение");
+      Atomics.wait(signal, 0, 0, 20);
+    }
+  }
+  if (id === "T4" && run.role === "reviewer" && !run.retryOf) process.exit(1);
+}
 const harness = require("node:path").basename(process.argv[1]);
 const modelIndex = process.argv.indexOf("--model");
 const model = modelIndex < 0 ? undefined : process.argv[modelIndex + 1];
@@ -20,8 +35,9 @@ function prepareBase(file) {
   const hash = execFileSync("git", ["hash-object", "-w", "--stdin"], {
     input: "parallel", encoding: "utf8",
   }).trim();
+  const existing = recovery ? git("ls-tree", base) + "\n" : "";
   const tree = execFileSync("git", ["mktree"], {
-    input: `100644 blob ${hash}\t${file}\n`, encoding: "utf8",
+    input: existing + `100644 blob ${hash}\t${file}\n`, encoding: "utf8",
   }).trim();
   const commit = git("commit-tree", tree, "-p", base, "-m", "parallel");
   if (["early", "fail-conflict"].includes(DECISION)) git("update-ref", process.env.TASK_REF, commit, base);
