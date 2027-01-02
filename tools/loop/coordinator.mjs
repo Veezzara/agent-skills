@@ -31,8 +31,20 @@ function recordAssignment(ticket, run) {
   saveTicketState(ticket);
 }
 
-function prepareExecutorPrompt(directory, ticket, run, original) {
+function checkRecoveredWorkspace(directory, ticket, run, original) {
+  if (run.role === "reviewer") {
+    checkReviewWorkspace(directory, run.reviewPath, run.candidate);
+  } else if (ticket.state.status === "conflict") {
+    checkConflictWorkspace(directory, ticket.state, run);
+  } else {
+    checkTicketWorkspace(directory, (original ?? ticket).state);
+  }
+}
+
+function prepareAgentPrompt(directory, ticket, run, original, recovering, prompt) {
   try {
+    if (recovering) checkRecoveredWorkspace(directory, ticket, run, original);
+    if (run.role === "reviewer") return prompt ?? buildReviewerPrompt(directory, ticket, run);
     return buildExecutorPrompt(directory, ticket, original);
   } catch (error) {
     run.outcome = "preparation-error";
@@ -64,15 +76,13 @@ async function executeTicket(planDirectory, tickets, ticket, executor, ref) {
 async function processAgentRun(directory, ticket, run, tickets, recovering = false, prompt) {
   const { state } = ticket;
   const original = state.fixFor ? tickets.get(state.fixFor) : undefined;
-  const cwd = run.reviewPath ?? (original ?? ticket).state.workspace?.path;
+  const cwd = run.role === "reviewer" ? run.reviewPath : (original ?? ticket).state.workspace?.path;
   let reply;
   try {
     await startAgent(cwd, state.id, run, () => {
-      if (run.role === "reviewer") return prompt ?? buildReviewerPrompt(directory, ticket, run);
-      return prepareExecutorPrompt(directory, ticket, run, original);
+      return prepareAgentPrompt(directory, ticket, run, original, recovering, prompt);
     }, recovering);
     reply = await observeAgent(run);
-    if (!reply) return { id: state.id, status: state.status };
     if (state.status === "conflict" && reply.status === "ready-for-review") {
       checkResolution(directory, state, run);
     }

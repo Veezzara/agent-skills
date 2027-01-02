@@ -1,4 +1,5 @@
 import test from "node:test";
+import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
@@ -110,13 +111,15 @@ async function waitUntil(check) {
 
 for (const stage of [
   "до запуска harness",
+  "после смены ветки исправления",
   "до первой записи harness",
   "до публикации PID",
   "до завершения исполнителя",
   "после завершения исполнителя",
 ]) {
   test("Перезапуск Loop " + stage, async () => {
-    const assigned = stage === "до запуска harness";
+    const detached = stage === "после смены ветки исправления";
+    const assigned = detached || stage === "до запуска harness";
     const unpublished = stage === "до первой записи harness";
     const publishing = unpublished || stage === "до публикации PID";
     const finished = stage === "после завершения исполнителя";
@@ -153,6 +156,19 @@ for (const stage of [
       assert.equal(calls(), "");
       assert.ok(!existsSync(join(cwd, "agent-skills/harness", runId)));
     }
+    if (detached) {
+      execFileSync("git", ["switch", "--detach"], { cwd: workspace.path, stdio: "pipe" });
+      release();
+      await run(...args);
+      assert.equal(calls(), "");
+      assert.ok(!existsSync(join(cwd, "agent-skills/harness", runId)));
+      const after = read("T0");
+      assert.equal(after.status, "blocked");
+      assert.equal(after.block.resumeStatus, "in-progress");
+      assert.match(after.block.reason, /рабочий каталог или ветка Busy/);
+      assert.equal(after.runs[0].outcome, "preparation-error");
+      return;
+    }
     if (finished) {
       release();
       await waitUntil(async function published() {
@@ -173,7 +189,10 @@ touch "$ROOT/locked"
       await waitUntil(function locked() { return existsSync(join(cwd, "locked")); });
       if (publishing) {
         await waitUntil(function observed() { return existsSync(join(cwd, "observed")); });
-        if (!unpublished) {
+        if (unpublished) {
+          // Публикация launcher может занять больше прежнего лимита в пять секунд.
+          await delay(6000);
+        } else {
           const harness = join(import.meta.dirname, "../harness/cli.mjs");
           assert.equal((await run(harness, "status", runId)).state, "running");
         }
@@ -191,6 +210,32 @@ touch "$ROOT/locked"
     await run(...args);
     assert.deepEqual(read("T0"), after);
     assert.equal(calls(), "T0\n");
+  });
+}
+
+for (const stage of ["review", "conflict"]) {
+  test("Перезапуск Loop проверяет workspace до запуска " + stage, async () => {
+    const { cwd, read, run } = createPlan(10, 1);
+    const directory = join(cwd, "tickets");
+    const workspace = createTicketWorkspace(directory, "T0");
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim();
+    const runId = randomUUID();
+    // В каталоге открыта ветка тикета, нет ни detached HEAD ревью, ни MERGE_HEAD.
+    const assignment = stage === "review"
+      ? { role: "reviewer", reviewPath: workspace.path, candidate: head }
+      : { role: "executor" };
+    writeFileSync(join(directory, "T0.json"), JSON.stringify({
+      ...read("T0"), status: stage, workspace,
+      runs: [{ ...assignment, stage, runId, harness: "codex", head, base: head }],
+    }));
+
+    await run(cli, "tickets", "codex");
+    assert.ok(!existsSync(join(cwd, "agent-skills/harness", runId)));
+    const after = read("T0");
+    assert.equal(after.status, "blocked");
+    assert.equal(after.block.resumeStatus, stage);
+    assert.equal(after.runs.length, 1);
+    assert.equal(after.runs[0].outcome, "preparation-error");
   });
 }
 

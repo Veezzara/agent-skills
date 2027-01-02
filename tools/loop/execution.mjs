@@ -122,12 +122,16 @@ export function hasFinishedRun(runId) {
   return state === "success" || state === "error";
 }
 
-/** Восстанавливаем поручение только если harness ещё не занял runId. */
-export async function startAgent(cwd, id, run, getPrompt, recovering) {
-  const { runId, harness } = run;
+/** Ошибку подготовки координатор должен обработать до выбора следующего тикета. */
+export function startAgent(cwd, id, run, getPrompt, recovering) {
+  const { runId } = run;
   if (recovering && isRunReserved(runId)) return;
   if (!cwd) throw Error("Нет рабочего каталога для запуска " + runId);
-  const prompt = getPrompt();
+  return launchAgent(cwd, id, run, getPrompt());
+}
+
+async function launchAgent(cwd, id, run, prompt) {
+  const { runId, harness } = run;
   try {
     await promisify(execFile)(process.execPath, [
       harnessCli, "run", harness, "--detached", "--run-id", runId,
@@ -148,13 +152,12 @@ export async function startAgent(cwd, id, run, getPrompt, recovering) {
 /** @param {import("./plan.mjs").AgentRun} run Заполняем sessionId и отмечаем подтверждённый сбой. */
 export async function observeAgent(run) {
   // Тот же интерфейс status и result, что в CLI harness, без процесса на каждый опрос.
-  // Если после резервирования launcher не опубликовал запись, повтор небезопасен.
-  const deadline = Date.now() + 5000;
+  // После резервирования runId первая запись launcher может задержаться.
+  // Пока её нет, сохраняем слот запуска и продолжаем наблюдение.
   let response;
   while (true) {
     response = readPublishedRun(run.runId, true);
     if (response && response.state !== "running") break;
-    if (!response && Date.now() >= deadline) return undefined;
     await delay(200);
   }
   if (response.sessionId) run.sessionId = response.sessionId;
