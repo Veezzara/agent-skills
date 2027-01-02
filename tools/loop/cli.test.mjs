@@ -152,6 +152,7 @@ for (const stage of [
     const orphan = stage === "после гибели launcher до публикации PID";
     const unpublished = stage === "до первой записи harness";
     const publishing = unpublished || orphan || stage === "до публикации PID";
+    const active = stage === "до завершения исполнителя";
     const finished = stage === "после завершения исполнителя";
     const { cwd, env, read, run } = createPlan(10, 1);
     const args = [cli, "tickets", "codex"];
@@ -168,10 +169,11 @@ for (const stage of [
     writeFileSync(join(cwd, "tickets/T0.json"), JSON.stringify({ ...read("T0"), fixFor: "Busy" }));
     const calls = () => readFileSync(join(cwd, "calls"), "utf8");
     const release = () => writeFileSync(join(cwd, "release"), "");
+    const preload = "--require=" + join(import.meta.dirname, "fixtures/delay-process.cjs");
     if (assigned || publishing || interrupted) {
       env.DELAY_RECORD = assigned ? "assignment" : unpublished ? "launcher" : "process";
       if (interrupted) env.DELAY_RECORD = "interrupt";
-      env.NODE_OPTIONS = "--require=" + join(import.meta.dirname, "fixtures/delay-process.cjs");
+      env.NODE_OPTIONS = preload;
     }
     const options = { cwd, env, timeout: 15000 };
     const first = interrupted || orphan
@@ -226,10 +228,11 @@ PATH="$ORIGINAL_PATH" flock "$@" || exit $?
 touch "$ROOT/locked"
 `, { mode: 0o755 });
     }
+    if (active) env.NODE_OPTIONS = preload;
     const restart = run(...args);
     if (!finished) {
       await waitUntil(function locked() { return existsSync(join(cwd, "locked")); });
-      if (publishing) {
+      if (publishing || active) {
         await waitUntil(function observed() { return existsSync(join(cwd, "observed")); });
         if (unpublished) {
           // Публикация launcher может занять больше прежнего лимита в пять секунд.
@@ -238,7 +241,7 @@ touch "$ROOT/locked"
           const harness = join(import.meta.dirname, "../harness/cli.mjs");
           assert.equal((await run(harness, "status", runId)).state, "running");
         }
-        writeFileSync(join(cwd, "publish"), "");
+        if (publishing) writeFileSync(join(cwd, "publish"), "");
       }
       release();
     }
