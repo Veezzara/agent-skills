@@ -1,3 +1,5 @@
+import { getFixes } from "./fixes.mjs";
+
 /**
  * @param {Map<string, import("./plan.mjs").Ticket>} tickets
  * @param {string} [requestedId] Без ID подходит любой доступный тикет.
@@ -8,6 +10,13 @@ export function selectAvailableTicket(tickets, requestedId) {
     if (requestedId !== undefined && ticket.state.id !== requestedId) continue;
     if (status !== "todo" || ticket.state.block) continue;
 
+    if (ticket.state.fixFor) {
+      const { fixFor } = ticket.state;
+      if (tickets.get(fixFor)?.state.status !== "needs-fixes") continue;
+      const fixes = getFixes(tickets, fixFor);
+      if (fixes.some(fix => fix.state.status === "in-progress")) continue;
+    }
+
     const dependenciesDone = blockedBy.every(id => tickets.get(id)?.state.status === "done");
     if (dependenciesDone) return ticket;
   }
@@ -15,9 +24,15 @@ export function selectAvailableTicket(tickets, requestedId) {
 
 function selectNextAction(tickets) {
   for (const ticket of tickets.values()) {
-    const { status, block, runs, fixFor } = ticket.state;
+    const { id, status, block, runs, fixFor } = ticket.state;
     if (block) continue;
     if (status === "ready-for-review" && !fixFor) return ticket;
+    if (!fixFor && status === "needs-fixes") {
+      const fixes = getFixes(tickets, id);
+      if (fixes.length && fixes.every(fix => fix.state.status === "ready-for-review")) {
+        return ticket;
+      }
+    }
     const last = runs?.at(-1);
     if (last?.stage !== status) continue;
     if (["error", "blocked", "preparation-error"].includes(last.outcome)) return ticket;

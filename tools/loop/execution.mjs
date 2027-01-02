@@ -21,8 +21,12 @@ function buildSkillInvocation(name) {
   return `Выполни /${name} --autonomous по инструкции из ${path}`;
 }
 
-/** @param {import("./plan.mjs").Ticket} ticket */
-export function buildExecutorPrompt(planDirectory, { state, title, card }) {
+/**
+ * @param {import("./plan.mjs").Ticket} ticket
+ * @param {import("./plan.mjs").Ticket} [original] Контекст для блокирующего исправления.
+ */
+export function buildExecutorPrompt(planDirectory, { state, title, card }, original) {
+  const context = original ? "\n\nИсходная карточка для контекста:\n" + original.card : "";
   const instruction = state.status === "conflict"
     ? "Разреши конфликты слияния в текущем каталоге. Отметь решения через git add или git rm. " +
       "Проверь результат. Оставь слияние открытым, Loop сам создаст коммит."
@@ -37,9 +41,9 @@ ${instruction}
 
 История попыток: ${JSON.stringify(state.runs?.slice(0, -1) ?? [])}
 Карточка:
-${card}
+${card}${context}
 
-${buildSpecSection(planDirectory, card)}`;
+${buildSpecSection(planDirectory, card + context)}`;
 }
 
 /**
@@ -68,12 +72,15 @@ git diff ${base} ${candidate}
 Для approved и needs-fixes раздели неблокирующие находки по границам спеки.
 В inScope перечисли замечания в рамках спеки с ID требования и способом проверки,
 в outOfScope — за пределами спеки. Каждая находка — отдельная строка массива.
-Если находок нет, верни пустые массивы. Блокирующие замечания оставь в result.
+Если находок нет, верни пустые массивы.
 
 Итоговый ответ только в JSON
 {"status":"approved","result":"Обоснование приёмки и проверки","inScope":[],"outOfScope":[]}
-{"status":"needs-fixes","result":"Блокирующие замечания и проверки","inScope":[],"outOfScope":[]}
+{"status":"needs-fixes","result":"Итог ревью","blockingFindings":["Дефект, место, последствия и способ проверки"],"inScope":[],"outOfScope":[]}
 {"status":"blocked","reason":"Причина и условие продолжения"}
+
+Для needs-fixes перечисли каждую блокирующую находку отдельной непустой строкой
+массива blockingFindings.
 
 Карточка:
 ${card}
@@ -92,12 +99,17 @@ function parseReviewerReply(text) {
   const reply = JSON.parse(text);
   if (["approved", "needs-fixes"].includes(reply?.status) &&
       typeof reply.result === "string" && reply.result.trim()) {
-    return {
+    const review = {
       status: reply.status,
       result: reply.result,
       inScope: parseFindings(reply.inScope),
       outOfScope: parseFindings(reply.outOfScope),
     };
+    if (reply.status === "needs-fixes") {
+      review.blockingFindings = parseFindings(reply.blockingFindings);
+      if (!review.blockingFindings.length) throw Error("Нет блокирующих находок");
+    }
+    return review;
   }
   if (reply?.status === "blocked" && typeof reply.reason === "string" && reply.reason.trim()) {
     return { status: "blocked", reason: reply.reason };
@@ -124,6 +136,7 @@ async function runAgent(cwd, id, prompt, run) {
   const { runId, harness } = run;
   await promisify(execFile)(process.execPath, [
     harnessCli, "run", harness, "--detached", "--run-id", runId,
+    ...(run.model ? ["--model", run.model] : []),
     "--title", "Loop " + id, "--", prompt,
   ], { cwd });
 

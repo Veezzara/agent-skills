@@ -10,6 +10,10 @@ const ticket = fs.readdirSync(directory).filter(name => name.endsWith(".json"))
   .map(name => JSON.parse(fs.readFileSync(directory + name)))
   .find(state => state.id === id);
 const run = ticket.runs.at(-1);
+const harness = require("node:path").basename(process.argv[1]);
+const modelIndex = process.argv.indexOf("--model");
+const model = modelIndex < 0 ? undefined : process.argv[modelIndex + 1];
+fs.writeFileSync(ROOT + "/call-" + run.runId, JSON.stringify({ harness, model }));
 
 function prepareBase(file) {
   const base = git("rev-parse", process.env.TASK_REF);
@@ -35,6 +39,28 @@ if (id === "T1" && DECISION === "fail-" + ticket.status) {
 }
 if (DECISION === "blocked") {
   reply = { status: "blocked", reason: "Нужна спецификация" };
+} else if (ticket.fixFor) {
+  const original = JSON.parse(fs.readFileSync(ROOT + "/sample/tickets/T1.json"));
+  const previous = fs.readFileSync("T1", "utf8");
+  const finding = previous === "change" ? "first" : "second";
+  if (original.status !== "needs-fixes" || original.runs.length !== 2 ||
+      original.workspace.path !== process.cwd() ||
+      original.workspace.branch !== git("branch", "--show-current") ||
+      git("rev-parse", process.env.TASK_REF) !== original.runs[1].base ||
+      !prompt.includes("card-marker") || !prompt.includes("/next-ticket --autonomous") || !prompt.includes(finding)) {
+    throw Error("Неверное назначение исправления");
+  }
+  if (DECISION === "fixes" && finding === "first") {
+    const second = JSON.parse(fs.readFileSync(ROOT + "/sample/tickets/T3.json"));
+    if (second.status !== "todo" || second.blockedBy.length) throw Error("Вторая карточка недоступна");
+  }
+  if (finding === "second") {
+    const first = JSON.parse(fs.readFileSync(ROOT + "/sample/tickets/T2.json"));
+    if (first.status !== "ready-for-review") throw Error("Исправления пересеклись");
+  }
+  fs.writeFileSync("T1", previous + " " + finding);
+  reply = { status: "ready-for-review", result: finding };
+  if (DECISION === "needs-fixes") reply = { status: "blocked", reason: "Нет доступа" };
 } else if (ticket.status === "in-progress") {
   fs.writeFileSync(ROOT + "/initial-" + id, JSON.stringify(ticket));
   if (DECISION === "unknown-executor") process.exit(0);
@@ -74,6 +100,16 @@ if (DECISION === "blocked") {
   const status = ["move", "early", "late", "retry"].includes(DECISION) || DECISION.startsWith("fail-")
     ? "approved" : DECISION;
   reply = { status, result: "reviewed" };
+  if (DECISION === "needs-fixes") reply.blockingFindings = ["first"];
+  if (DECISION === "fixes") {
+    if (ticket.runs.length === 2) {
+      reply = { status: "needs-fixes", result: "reviewed", blockingFindings: ["first", "second"] };
+      reply.outOfScope = ["Добавить экспорт"];
+    } else {
+      if (fs.readFileSync("T1", "utf8") !== "change first second") throw Error("Нет исправлений");
+      reply.status = "approved";
+    }
+  }
   if (DECISION === "findings" && id === "T1") {
     reply = { status: "approved", result: "reviewed",
       inScope: ["R1. Уточнить проверку card-marker"], outOfScope: ["Добавить экспорт"] };
@@ -81,7 +117,12 @@ if (DECISION === "blocked") {
     reply.status = "approved";
   }
 }
-console.log(JSON.stringify({ type: "thread.started", thread_id: run.runId }));
-console.log(JSON.stringify({ type: "item.completed",
-  item: { type: "agent_message", phase: "final_answer", text: JSON.stringify(reply) } }));
-console.log(JSON.stringify({ type: "turn.completed" }));
+if (harness === "opencode") {
+  console.log(JSON.stringify({ type: "text", sessionID: run.runId, part: { text: JSON.stringify(reply) } }));
+  console.log(JSON.stringify({ type: "step_finish", part: { reason: "stop" } }));
+} else {
+  console.log(JSON.stringify({ type: "thread.started", thread_id: run.runId }));
+  console.log(JSON.stringify({ type: "item.completed",
+    item: { type: "agent_message", phase: "final_answer", text: JSON.stringify(reply) } }));
+  console.log(JSON.stringify({ type: "turn.completed" }));
+}

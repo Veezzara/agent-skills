@@ -21,6 +21,7 @@ import { join } from "node:path";
  * @property {"approved"|"needs-fixes"} [decision] При явном решении ревьюера.
  * @property {string} runId
  * @property {string} harness
+ * @property {string} [model] Отсутствует при выборе модели адаптером.
  * @property {string} [sessionId] Появляется при получении события с ID сессии.
  * @property {"success"|"blocked"|"error"|"preparation-error"} [outcome] Отсутствует, пока
  *   исход неизвестен. При preparation-error поручение не подготовлено, harness не запускался.
@@ -32,8 +33,9 @@ import { join } from "node:path";
  * @property {string} id
  * @property {string} status
  * @property {string[]} blockedBy
+ * @property {string} [fixFor] ID исходного тикета у блокирующего исправления.
  * @property {string} [startedAt] Время назначения первого исполнителя.
- * @property {{branch: string, path: string}} [workspace] Создаётся перед назначением.
+ * @property {{branch: string, path: string}} [workspace] У исправлений хранится только в исходном тикете.
  * @property {AgentRun[]} [runs] История с момента первого запуска.
  * @property {{reason: string, resumeStatus: string}} [block] Только при блокировке.
  */

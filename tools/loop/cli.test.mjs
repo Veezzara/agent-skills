@@ -71,9 +71,9 @@ for (const limit of [3, 2, 10]) {
     const paths = new Set();
     for (const id of ids) {
       const { status, workspace, runs } = read(id);
-      assert.equal(status, "needs-fixes");
+      assert.equal(status, "done");
       assert.equal(runs.length, 2);
-      assert.equal(runs[1].decision, "needs-fixes");
+      assert.equal(runs[1].decision, "approved");
       const [attempt] = runs;
       assert.equal(attempt.result, workspace.path);
       assert.equal(attempt.sessionId, "session-" + id);
