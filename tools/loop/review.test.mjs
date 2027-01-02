@@ -2,7 +2,7 @@ import test from "node:test";
 import { readPlan } from "./plan.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -33,9 +33,10 @@ exec git "$@"
   writeFileSync(join(cwd, "git"), wrapper, { mode: 0o755 });
 }
 
-function createPlan(nodeOptions = []) {
+function createPlan(nodeOptions = [], environment = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "loop-review-"));
-  const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  const env = { ...process.env, ...environment };
+  const git = (...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
   git("config", "user.name", "Test");
   git("config", "user.email", "test@example.org");
@@ -63,7 +64,7 @@ function createPlan(nodeOptions = []) {
     execFileSync(process.execPath, [...nodeArgs, cli, directory, ...args], {
       cwd, timeout: 15000,
       env: {
-        ...process.env, ORIGINAL_PATH: process.env.PATH, PATH: cwd + ":" + process.env.PATH,
+        ...env, ORIGINAL_PATH: process.env.PATH, PATH: cwd + ":" + process.env.PATH,
         XDG_STATE_HOME: decision === "fail-start" ? "/dev/null" : cwd,
         ROOT: cwd, DECISION: decision, TASK_REF: task,
       },
@@ -634,4 +635,120 @@ test("обрыв после маркера и первой находки сох
     assert.equal(readFileSync(map, "utf8"), expected);
   }
   assert.equal(interrupted, before + after);
+});
+
+function createRecoveryPlan(pause) {
+  const date = "2026-01-01T12:00:00Z";
+  const plan = createPlan([], {
+    PAUSE_RUN: pause, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date,
+  });
+  plan.add("T4", ["T1"]);
+  return plan;
+}
+
+function readRecoveryResult({ cwd, git }) {
+  const directory = join(cwd, "sample/tickets");
+  const tickets = readPlan(directory);
+  const harness = join(cwd, "agent-skills/harness");
+  const calls = readFileSync(join(cwd, "calls"), "utf8").trim().split("\n");
+  const ids = new Map();
+  const cards = {};
+  const results = {};
+  for (const [id, { state, card }] of tickets) {
+    assert.equal(state.status, "done", JSON.stringify(state));
+    cards[id] = { card, state };
+    for (const [index, run] of state.runs.entries()) {
+      const key = id + "-" + (index + 1);
+      ids.set(run.runId, key);
+      const result = JSON.parse(readFileSync(join(harness, run.runId, "result.json")));
+      assert.equal(result.state, run.outcome);
+      assert.equal(result.sessionId, run.sessionId);
+      results[key] = result;
+    }
+  }
+  assert.deepEqual(readdirSync(harness).sort(), [...ids.keys()].sort());
+  assert.deepEqual([...calls].sort(), [...ids.keys()].sort());
+  const backlog = readFileSync(join(cwd, "sample/backlog.md"), "utf8");
+  const history = git("log", "--format=%H %P %T %s", task);
+  // Даты Git фиксированы. Для случайных UUID сохраняем все связи между записями.
+  const snapshot = JSON.stringify({ cards, results, calls, backlog, history }, (key, value) => {
+    if (["startedAt", "path", "reviewPath"].includes(key)) return undefined;
+    return value;
+  });
+  let normalized = snapshot;
+  for (const [runId, key] of ids) normalized = normalized.replaceAll(runId, key);
+  return JSON.parse(normalized);
+}
+
+function checkInterruption({ cwd, read, git }, point, pause) {
+  const source = read("T1");
+  const last = source.runs.at(-1);
+  const record = join(cwd, "agent-skills/harness", last.runId);
+  if (point === "assignment") assert.ok(!existsSync(record));
+  if (point === "review") {
+    assert.equal(source.status, "review");
+    assert.equal(JSON.parse(readFileSync(join(record, "result.json"))).state, "success");
+  }
+  if (point === "findings") {
+    assert.ok(existsSync(join(cwd, "sample/tickets/T3.json.loop-pending")));
+  }
+  if (point === "done") {
+    assert.equal(source.status, "approved");
+    assert.equal(git("rev-parse", task), last.candidate);
+  }
+  if (pause) {
+    const [id, index] = pause.split("-");
+    const run = read(id).runs[index - 1];
+    assert.equal(readFileSync(join(cwd, "waiting"), "utf8"), run.runId);
+    const directory = join(cwd, "agent-skills/harness", run.runId);
+    assert.ok(existsSync(join(directory, "process.json")));
+    assert.ok(!existsSync(join(directory, "result.json")));
+    if (point === "conflict") assert.equal(run.stage, "conflict");
+    if (point === "retry") assert.equal(run.retryOf, read(id).runs[index - 2].runId);
+  }
+  return source;
+}
+
+test("Обычный перезапуск Loop даёт тот же результат на каждом этапе плана", async t => {
+  const control = createRecoveryPlan();
+  control.run("recovery");
+  const expected = readRecoveryResult(control);
+  assert.deepEqual(expected.calls, [
+    "T1-1", "T1-2", "T2-1", "T3-1", "T1-3", "T4-1", "T4-2", "T4-3", "T4-4",
+  ]);
+  assert.equal(expected.results["T4-3"].state, "error");
+  assert.equal(expected.results["T4-3"].code, 1);
+  const reviews = control.read("T4").runs.slice(-2);
+  assert.equal(reviews[0].reviewPath, reviews[1].reviewPath);
+  assert.equal(expected.cards.T4.state.runs.at(-1).retryOf, "T4-3");
+  assert.equal(control.git("show", task + ":T1"), "change first second");
+  assert.equal(control.git("show", task + ":T4"), "resolved");
+  assert.equal(expected.backlog.match(/Добавить экспорт/g)?.length, 1);
+
+  for (const [point, pause] of [
+    ["assignment"], ["execution", "T1-1"], ["review"], ["findings"],
+    ["fix", "T2-1"], ["conflict", "T4-2"], ["retry", "T4-4"], ["done"],
+  ]) {
+    await t.test(point, () => {
+      const plan = createRecoveryPlan(pause);
+      const { cwd, read, runWithNodeArgs } = plan;
+      const interrupt = join(import.meta.dirname, "fixtures/interrupt-loop.mjs");
+      const run = stage => {
+        writeFileSync(join(cwd, "point"), stage);
+        return runWithNodeArgs(["--import", interrupt], "recovery");
+      };
+      assert.throws(() => run(point), { signal: "SIGKILL" });
+      const source = checkInterruption(plan, point, pause);
+      const last = source.runs.at(-1);
+      run("restart");
+      assert.deepEqual(read("T1").workspace, source.workspace);
+      assert.equal(read("T1").startedAt, source.startedAt);
+      assert.equal(read("T1").runs.at(source.runs.length - 1).runId, last.runId);
+      if (pause) {
+        const [id, index] = pause.split("-");
+        assert.equal(readFileSync(join(cwd, "observed"), "utf8"), read(id).runs[index - 1].runId);
+      }
+      assert.deepEqual(readRecoveryResult(plan), expected);
+    });
+  }
 });
