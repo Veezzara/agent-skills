@@ -53,6 +53,30 @@ function publishBacklog(path, content) {
   renameSync(temporaryPath, path);
 }
 
+function findExternalSection(card) {
+  const section = /^##[ \t]+Находки вне спеки[ \t]*$/m.exec(card);
+  const start = section ? section.index + section[0].length : card.length;
+  const next = card.slice(start).search(/^#{1,2}[ \t]+/m);
+  const end = next < 0 ? card.length : start + next;
+  return { section, start, end };
+}
+
+export function readExternalFindings(directory) {
+  const path = join(directory, "../backlog.md");
+  if (!existsSync(path)) return [];
+  const card = readFileSync(path, "utf8");
+  const { start, end } = findExternalSection(card);
+  const findings = [];
+  for (const line of card.slice(start, end).split(/\r?\n/)) {
+    if (/^[-*+]\s+/.test(line)) {
+      findings.push(line.slice(2).trimStart());
+    } else if (line.startsWith("  ") && findings.length) {
+      findings[findings.length - 1] += "\n" + line.slice(2);
+    }
+  }
+  return findings;
+}
+
 function appendExternalFindings(directory, sourceId, runId, findings) {
   const path = join(directory, "../backlog.md");
   const card = existsSync(path) ? readFileSync(path, "utf8") : "";
@@ -60,11 +84,8 @@ function appendExternalFindings(directory, sourceId, runId, findings) {
   if (card.split("\n").includes(marker)) return;
 
   const heading = "## Находки вне спеки";
-  const section = /^##[ \t]+Находки вне спеки[ \t]*$/m.exec(card);
+  const { section, end } = findExternalSection(card);
   const entries = findings.map(text => "- " + sourceId + " — " + text.replace(/\r?\n/g, "\n  "));
-  const start = section ? section.index + section[0].length : card.length;
-  const next = card.slice(start).search(/^#{1,2}[ \t]+/m);
-  const end = next < 0 ? card.length : start + next;
   let prefix = card.slice(0, end);
   if (prefix && !prefix.endsWith("\n")) prefix += "\n";
   if (!section) prefix += (prefix ? "\n" : "") + heading + "\n";

@@ -1,3 +1,4 @@
+import { buildLoopReport } from "./report.mjs";
 import { selectExecutorSettings } from "./agents.mjs";
 import { saveReviewFindings } from "./findings.mjs";
 import { randomUUID } from "node:crypto";
@@ -262,6 +263,6 @@ export function runLoop(planDirectory, agents, concurrency) {
       }
       return reviewTicket(planDirectory, tickets, ticket, agents, ref);
     });
-    return { status: "idle" };
+    return { status: "idle", report: buildLoopReport(planDirectory, tickets) };
   });
 }
