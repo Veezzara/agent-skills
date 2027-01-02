@@ -16,6 +16,8 @@ import { join } from "node:path";
  * @property {string} [base] Только у ревьюера — исходная версия ветки задачи.
  * @property {string} [head] Только у ревьюера — коммит тикета.
  * @property {string} [candidate] Только у ревьюера — проверяемый коммит.
+ * @property {{base: string, candidate: string}} [rebuilt] Последняя попытка
+ * слияния после сдвига базы. Сохраняется до update-ref, исходное ревью не меняется.
  * @property {"approved"|"needs-fixes"} [decision] При явном решении ревьюера.
  * @property {string} runId
  * @property {string} harness
