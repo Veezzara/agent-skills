@@ -310,3 +310,39 @@ test("Перезапуск Loop продолжает ревью с тем же �
   assert.equal(readFileSync(join(cwd, "reviews"), "utf8"), review.reviewPath + "\n");
   assert.ok(!existsSync(review.reviewPath));
 });
+
+test("отчёт Loop показывает итог плана и только незакрытые зависимости", async () => {
+  const { cwd, run } = createPlan(1, 0);
+  const other = join(cwd, "other/tickets");
+  mkdirSync(other, { recursive: true });
+  const untouched = JSON.stringify({ id: "Missing", status: "todo", blockedBy: [] });
+  writeFileSync(join(other, "Missing.json"), untouched);
+  writeFileSync(join(other, "Missing.md"), "# Missing");
+  const block = { reason: "Нужен доступ", resumeStatus: "review" };
+  for (const state of [
+    { id: "A", status: "done", blockedBy: [] },
+    { id: "B", status: "blocked", blockedBy: [], block },
+    { id: "C", status: "todo", blockedBy: ["A", "B", "Missing"] },
+  ]) {
+    const path = join(cwd, "tickets", state.id);
+    writeFileSync(path + ".md", "# " + state.id);
+    writeFileSync(path + ".json", JSON.stringify(state));
+  }
+  writeFileSync(join(cwd, "backlog.md"), [
+    "# План", "## Находки вне спеки", "<!-- loop-review example -->",
+    "- A — Экспорт", "  в CSV", "- B — Импорт", "", "## Решения", "- Другое",
+  ].join("\r\n"));
+  assert.deepEqual(await run(cli, "tickets", "codex"), {
+    status: "idle",
+    report: {
+      done: ["A"],
+      blocked: [{ id: "B", ...block }],
+      unmetDependencies: [
+        { id: "C", blockedBy: ["B", "Missing"] },
+        { id: "Waiting", blockedBy: ["Busy"] },
+      ],
+      outOfScope: ["A — Экспорт\nв CSV", "B — Импорт"],
+    },
+  });
+  assert.equal(readFileSync(join(other, "Missing.json"), "utf8"), untouched);
+});

@@ -57,11 +57,15 @@ function createPlan(nodeOptions = [], environment = {}) {
     return runWithNodeArgs(nodeOptions, decision, ...options);
   }
   function runWithNodeArgs(nodeArgs, decision, ...options) {
+    runCli(nodeArgs, decision, ...options);
+    return read("T1");
+  }
+  function runCli(nodeArgs, decision, ...options) {
     if (["move", "late"].includes(decision) || existsSync(join(cwd, "stop"))) {
       installUpdateHook(cwd);
     }
     const args = options.length ? options : ["codex"];
-    execFileSync(process.execPath, [...nodeArgs, cli, directory, ...args], {
+    const stdout = execFileSync(process.execPath, [...nodeArgs, cli, directory, ...args], {
       cwd, timeout: 15000,
       env: {
         ...env, ORIGINAL_PATH: process.env.PATH, PATH: cwd + ":" + process.env.PATH,
@@ -69,9 +73,9 @@ function createPlan(nodeOptions = [], environment = {}) {
         ROOT: cwd, DECISION: decision, TASK_REF: task,
       },
     });
-    return read("T1");
+    return JSON.parse(stdout);
   }
-  return { cwd, run, runWithNodeArgs, git, add, read };
+  return { cwd, run, runWithNodeArgs, runCli, git, add, read };
 }
 
 for (const decision of ["approved", "move"]) {
@@ -404,7 +408,7 @@ test("одно ревью добавляет зависимый тикет и с
 function unblock(cwd, ticket) {
   const { block, ...state } = ticket;
   state.status = block.resumeStatus;
-  writeFileSync(join(cwd, "sample/tickets/T1.json"), JSON.stringify(state));
+  writeFileSync(join(cwd, "sample/tickets", state.id + ".json"), JSON.stringify(state));
   return state;
 }
 
@@ -751,4 +755,56 @@ test("Обычный перезапуск Loop даёт тот же резуль
       assert.deepEqual(readRecoveryResult(plan), expected);
     });
   }
+});
+
+test("Сквозной сценарий Loop от параллельного старта A и B до разблокировки C", () => {
+  const { cwd, runCli, read, add, git } = createPlan();
+  const agent = readFileSync(new URL("./fixtures/acceptance-agent.cjs", import.meta.url));
+  writeFileSync(join(cwd, "codex"), agent);
+  add("T2");
+  add("T3", ["T1"]);
+  const first = runCli([], "acceptance");
+  const a = read("T1");
+  const b = read("T2");
+  const c = read("T3");
+  const fix = read("T4");
+  assert.notEqual(a.workspace.path, b.workspace.path);
+  assert.notEqual(a.workspace.branch, b.workspace.branch);
+  assert.deepEqual(a.runs.slice(1).map(run => run.decision), ["needs-fixes", "approved"]);
+  assert.equal(fix.fixFor, "T1");
+  assert.equal(fix.runs.length, 1);
+  assert.equal(b.runs[1].decision, "approved");
+  assert.equal(a.runs[2].base, b.runs[1].candidate);
+  assert.equal(git("rev-parse", task), a.runs[2].candidate);
+  assert.equal(c.status, "blocked");
+  assert.deepEqual(c.runs.map(run => run.outcome), ["error", "error"]);
+  assert.equal(c.runs[1].retryOf, c.runs[0].runId);
+  for (const attempt of c.runs) {
+    assert.equal(readFileSync(join(cwd, "attempt-" + attempt.runId), "utf8"), c.workspace.path);
+  }
+  assert.deepEqual(first, {
+    status: "idle",
+    report: {
+      done: ["T1", "T2", "T4"],
+      blocked: [{ id: "T3", reason: c.runs[1].result, resumeStatus: "in-progress" }],
+      unmetDependencies: [],
+      outOfScope: [],
+    },
+  });
+  assert.deepEqual(runCli([], "acceptance"), first);
+  assert.deepEqual(read("T3"), c);
+
+  // Явная ручная разблокировка по формату плана.
+  unblock(cwd, c);
+  const last = runCli([], "acceptance");
+  const completed = read("T3");
+  assert.deepEqual(completed.workspace, c.workspace);
+  assert.deepEqual(completed.runs.slice(2).map(run => run.stage), ["in-progress", "review"]);
+  assert.equal(completed.runs.at(-1).decision, "approved");
+  assert.equal(git("show", task + ":T3"), "continued");
+  const ids = ["T1", "T2", "T3", "T4"];
+  for (const id of ids) assert.equal(read(id).status, "done");
+  assert.deepEqual(last.report, {
+    done: ids, blocked: [], unmetDependencies: [], outOfScope: [],
+  });
 });
