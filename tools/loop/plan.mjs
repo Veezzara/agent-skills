@@ -14,9 +14,11 @@ import { join } from "node:path";
 /**
  * @typedef {object} AgentRun
  * @property {"executor"|"reviewer"} [role] В старых запусках исполнителя отсутствует.
+ * @property {"in-progress"|"review"|"conflict"} [stage] Этап для продолжения новых запусков.
+ * @property {string} [reviewPath] Отдельный каталог ревью до завершения проверки.
  * @property {string} [base] Версия ветки задачи для ревью или разрешения конфликта.
  * @property {string} [head] Коммит тикета для ревью или разрешения конфликта.
- * @property {string} [reviewPath] Каталог ревью для освобождения после завершения запуска.
+ * @property {string} [retryOf] runId первой попытки при автоматическом повторе.
  * @property {string} [candidate] Только у ревьюера — проверяемый коммит.
  * @property {{base: string, candidate: string}} [rebuilt] Последняя попытка
  * слияния после сдвига базы. Сохраняется до update-ref, исходное ревью не меняется.
@@ -25,7 +27,8 @@ import { join } from "node:path";
  * @property {string} harness
  * @property {string} [model] Отсутствует при выборе модели адаптером.
  * @property {string} [sessionId] Появляется при получении события с ID сессии.
- * @property {"success"|"blocked"|"error"} [outcome] Отсутствует, пока исход неизвестен.
+ * @property {"success"|"blocked"|"error"|"preparation-error"} [outcome] Отсутствует, пока
+ *   исход неизвестен. При preparation-error поручение не подготовлено, harness не запускался.
  * @property {string} [result] Итоговый ответ или причина остановки.
  */
 

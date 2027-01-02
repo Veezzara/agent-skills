@@ -2,7 +2,7 @@ import test from "node:test";
 import { readPlan } from "./plan.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -64,7 +64,8 @@ function createPlan(nodeOptions = []) {
       cwd, timeout: 15000,
       env: {
         ...process.env, ORIGINAL_PATH: process.env.PATH, PATH: cwd + ":" + process.env.PATH,
-        XDG_STATE_HOME: cwd, ROOT: cwd, DECISION: decision, TASK_REF: task,
+        XDG_STATE_HOME: decision === "fail-start" ? "/dev/null" : cwd,
+        ROOT: cwd, DECISION: decision, TASK_REF: task,
       },
     });
     return read("T1");
@@ -267,7 +268,7 @@ for (const decision of ["approved", "needs-fixes", "move", "error", "invalid", "
     const ticket = run(decision);
     const path = readFileSync(join(cwd, "review-T1"), "utf8");
     const trees = git("worktree", "list", "--porcelain", "-z").split("\0");
-    const keep = decision === "unknown";
+    const keep = ["unknown", "error"].includes(decision);
     assert.equal(trees.includes("worktree " + path), keep);
     assert.equal(existsSync(path), keep);
     assert.equal(existsSync(join(path, "..")), keep);
@@ -397,6 +398,144 @@ test("одно ревью добавляет зависимый тикет и с
   assert.ok(updated.endsWith(after));
   assert.match(updated.slice(before.length, -after.length), /T1.*Добавить экспорт/);
   assert.doesNotMatch(updated, /Уточнить проверку/);
+});
+
+function unblock(cwd, ticket) {
+  const { block, ...state } = ticket;
+  state.status = block.resumeStatus;
+  writeFileSync(join(cwd, "sample/tickets/T1.json"), JSON.stringify(state));
+  return state;
+}
+
+test("после восстановления спеки исполнение продолжается один раз в прежнем каталоге", () => {
+  const { cwd, run, git } = createPlan();
+  const spec = join(cwd, "sample/spec.md");
+  writeFileSync(join(cwd, "sample/tickets/T1.md"), "# T1\ncard-marker [Спека](../spec.md)");
+  const failed = run("fail-in-progress");
+  renameSync(spec, spec + ".bak");
+  unblock(cwd, failed);
+
+  const blocked = run("approved");
+  assert.equal(blocked.status, "blocked");
+  assert.equal(blocked.block.resumeStatus, "in-progress");
+  assert.match(blocked.block.reason, /spec\.md/);
+  assert.equal(blocked.runs.length, failed.runs.length + 1);
+  const preparation = blocked.runs.at(-1);
+  assert.equal(preparation.result, blocked.block.reason);
+  assert.equal(existsSync(join(cwd, "agent-skills/harness", preparation.runId)), false);
+
+  renameSync(spec + ".bak", spec);
+  assert.deepEqual(run("approved"), blocked);
+  unblock(cwd, blocked);
+  const resumed = run("approved");
+  assert.equal(resumed.status, "done");
+  assert.deepEqual(resumed.workspace, failed.workspace);
+  assert.equal(resumed.startedAt, failed.startedAt);
+  assert.deepEqual(resumed.runs.slice(0, blocked.runs.length), blocked.runs);
+  assert.deepEqual(resumed.runs.slice(blocked.runs.length).map(run => run.role),
+    ["executor", "reviewer"]);
+  const { path } = failed.workspace;
+  assert.equal(git("show", task + ":partial"), path + "\n" + path);
+});
+
+test("неизвестный исход запуска исполнителя исключает повторное назначение", () => {
+  const { cwd, run } = createPlan();
+  const ticket = run("unknown-executor");
+  assert.equal(ticket.status, "blocked");
+  assert.equal(ticket.runs.length, 1);
+  assert.equal(ticket.runs[0].outcome, undefined);
+  assert.ok(existsSync(join(cwd, "initial-T1")));
+  const unblocked = unblock(cwd, ticket);
+  assert.deepEqual(run("approved"), unblocked);
+});
+
+for (const stage of ["in-progress", "review"]) {
+  test("сбой старта harness до запуска worker и возобновление " + stage, () => {
+    const { cwd, run } = createPlan();
+    const previous = run("fail-" + stage);
+    unblock(cwd, previous);
+    const ticket = run("fail-start");
+    assert.equal(ticket.status, "blocked");
+    assert.equal(ticket.block.resumeStatus, stage);
+    assert.match(ticket.block.reason, /ENOTDIR/);
+    const attempts = ticket.runs.slice(previous.runs.length);
+    assert.equal(attempts.length, 2);
+    assert.notEqual(attempts[0].runId, attempts[1].runId);
+    assert.equal(attempts[1].result, ticket.block.reason);
+    const last = previous.runs.at(-1);
+    for (const attempt of attempts) {
+      assert.equal(attempt.outcome, "error");
+      assert.match(attempt.result, /ENOTDIR/);
+      assert.equal(attempt.stage, stage);
+      assert.equal(attempt.reviewPath, last.reviewPath);
+      assert.equal(existsSync(join(cwd, "call-" + attempt.runId)), false);
+    }
+    const path = last.reviewPath ?? previous.workspace.path;
+    assert.equal(readFileSync(join(path, "partial"), "utf8"), path + "\n" + path + "\n");
+    assert.deepEqual(run("approved"), ticket);
+
+    unblock(cwd, ticket);
+    const resumed = run("approved");
+    assert.equal(resumed.status, "done", resumed.block?.reason);
+    assert.deepEqual(resumed.workspace, previous.workspace);
+    assert.deepEqual(resumed.runs.slice(0, ticket.runs.length), ticket.runs);
+    const next = resumed.runs[ticket.runs.length];
+    assert.equal(next.stage, stage);
+    assert.equal(next.reviewPath, last.reviewPath);
+    assert.equal(next.candidate, last.candidate);
+  });
+}
+
+for (const stage of ["in-progress", "review", "conflict"]) {
+  test("два сбоя и явное возобновление этапа " + stage, () => {
+    const { run, cwd, add, read, git } = createPlan();
+    if (stage !== "conflict") add("T2");
+    const ticket = run("fail-" + stage);
+    assert.equal(ticket.status, "blocked");
+    assert.equal(ticket.block.resumeStatus, stage);
+    const attempts = ticket.runs.filter(run => run.outcome === "error");
+    assert.equal(attempts.length, 2);
+    assert.notEqual(attempts[0].runId, attempts[1].runId);
+    assert.equal(ticket.block.reason, attempts[1].result);
+    const path = stage === "review" ? attempts[1].reviewPath : ticket.workspace.path;
+    assert.equal(readFileSync(join(path, "partial"), "utf8"), path + "\n" + path + "\n");
+    assert.equal(git("-C", ticket.workspace.path, "branch", "--show-current"), ticket.workspace.branch);
+    if (stage !== "conflict") assert.equal(read("T2").status, "done");
+    assert.deepEqual(run("approved"), ticket);
+
+    unblock(cwd, ticket);
+    const resumed = run("approved");
+    assert.equal(resumed.status, "done", resumed.block?.reason);
+    assert.equal(resumed.startedAt, ticket.startedAt);
+    assert.deepEqual(resumed.workspace, ticket.workspace);
+    assert.deepEqual(resumed.runs.slice(0, ticket.runs.length), ticket.runs);
+    const next = resumed.runs[ticket.runs.length];
+    assert.equal(next.role, attempts[1].role);
+    if (stage === "review") {
+      assert.equal(next.reviewPath, path);
+      assert.equal(next.candidate, attempts[0].candidate);
+    } else {
+      assert.equal(git("show", task + ":partial"), path + "\n" + path);
+    }
+  });
+}
+
+test("содержательная блокировка сохраняется без повтора", () => {
+  const { run } = createPlan();
+  const ticket = run("blocked");
+  assert.equal(ticket.status, "blocked");
+  assert.equal(ticket.block.reason, "Нужна спецификация");
+  assert.deepEqual(ticket.runs.map(run => run.outcome), ["blocked"]);
+  assert.deepEqual(run("approved"), ticket);
+});
+
+test("успешный повтор исполнения и ревью без разблокировки", () => {
+  const { run, cwd } = createPlan();
+  const ticket = run("retry");
+  assert.equal(ticket.status, "done", ticket.block?.reason);
+  assert.deepEqual(ticket.runs.map(run => run.outcome), ["error", "success", "error", "success"]);
+  assert.equal(readFileSync(join(cwd, "retry-in-progress"), "utf8"), ticket.workspace.path);
+  assert.equal(readFileSync(join(cwd, "retry-review"), "utf8"), ticket.runs.at(-1).reviewPath);
 });
 
 const roleOptions = [

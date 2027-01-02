@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { readFileSync, existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { isRunReserved, readPublishedRun, readRun } from "../harness/runs.mjs";
+import { isRunReserved, readPublishedRun, readRun, RunStartError } from "../harness/runs.mjs";
 import { fileURLToPath } from "node:url";
 
 const harnessCli = fileURLToPath(new URL("../harness/cli.mjs", import.meta.url));
@@ -39,7 +39,7 @@ ${instruction}
 {"status":"ready-for-review","result":"Что сделано и как проверено"}
 {"status":"blocked","reason":"Причина и условие продолжения"}
 
-История попыток: ${JSON.stringify(state.runs ?? [])}
+История попыток: ${JSON.stringify(state.runs?.slice(0, -1) ?? [])}
 Карточка:
 ${card}${context}
 
@@ -122,16 +122,10 @@ export function hasFinishedRun(runId) {
   return state === "success" || state === "error";
 }
 
-export function buildRecoveryPrompt(directory, ticket, run, original) {
-  if (run.role === "reviewer") return buildReviewerPrompt(directory, ticket, run);
-  const state = { ...ticket.state, runs: ticket.state.runs.slice(0, -1) };
-  return buildExecutorPrompt(directory, { ...ticket, state }, original);
-}
-
 /** Восстанавливаем поручение только если harness ещё не занял runId. */
-export async function startAgent(cwd, id, run, getPrompt) {
+export async function startAgent(cwd, id, run, getPrompt, recovering) {
   const { runId, harness } = run;
-  if (isRunReserved(runId)) return;
+  if (recovering && isRunReserved(runId)) return;
   if (!cwd) throw Error("Нет рабочего каталога для запуска " + runId);
   const prompt = getPrompt();
   try {
@@ -142,9 +136,12 @@ export async function startAgent(cwd, id, run, getPrompt) {
     ], { cwd });
   } catch (error) {
     // За время запуска CLI прежний launcher мог выиграть гонку за runId.
-    if (error.stderr?.trim() !== "runId уже занят: " + runId || !isRunReserved(runId)) {
+    if (error.stderr?.trim() === "runId уже занят: " + runId && isRunReserved(runId)) return;
+    if (error.code !== RunStartError.exitCode && error.syscall !== "spawn " + process.execPath) {
       throw error;
     }
+    run.outcome = "error";
+    throw Error(harness + ": " + (error.stderr?.trim() || error.message));
   }
 }
 
