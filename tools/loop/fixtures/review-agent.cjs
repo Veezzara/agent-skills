@@ -44,6 +44,7 @@ if (ticket.status === "in-progress") {
   git("add", id);
   reply = { status: "ready-for-review", result: "implemented" };
 } else {
+  fs.appendFileSync(ROOT + "/reviews-" + id, run.runId + "\n");
   fs.writeFileSync(ROOT + "/review-" + id, process.cwd());
   fs.writeFileSync(ROOT + "/prompt-" + id, prompt);
   if (DECISION === "error") process.exit(1);

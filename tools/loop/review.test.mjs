@@ -23,7 +23,7 @@ exec git "$@"
   writeFileSync(join(cwd, "git"), wrapper, { mode: 0o755 });
 }
 
-function createPlan() {
+function createPlan(nodeOptions = []) {
   const cwd = mkdtempSync(join(tmpdir(), "loop-review-"));
   const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
@@ -45,7 +45,7 @@ function createPlan() {
   function run(decision, ...options) {
     if (["move", "late"].includes(decision)) installBaseChange(cwd);
     const args = options.length ? options : ["codex"];
-    execFileSync(process.execPath, [cli, directory, ...args], {
+    execFileSync(process.execPath, [...nodeOptions, cli, directory, ...args], {
       cwd, timeout: 15000,
       env: {
         ...process.env, ORIGINAL_PATH: process.env.PATH, PATH: cwd + ":" + process.env.PATH,
@@ -183,6 +183,46 @@ for (const decision of ["approved", "needs-fixes", "move", "error", "invalid", "
     assert.ok(existsSync(ticket.workspace.path));
   });
 }
+
+function readReviewResult(cwd) {
+  const tickets = readPlan(join(cwd, "sample/tickets"));
+  const source = tickets.get("T1").state;
+  return {
+    status: source.status,
+    decision: source.runs.at(-1).decision,
+    dependencies: [...tickets.values()]
+      .filter(({ state }) => state.id !== "T1")
+      .map(({ state }) => [state.id, state.blockedBy]),
+    map: readFileSync(join(cwd, "sample/backlog.md"), "utf8")
+      .replaceAll(source.runs.at(-1).runId, "<runId>"),
+    reviews: readFileSync(join(cwd, "reviews-T1"), "utf8").trim().split("\n").length,
+  };
+}
+
+test("после записи находок повторный старт даёт результат непрерывного ревью", () => {
+  const control = createPlan();
+  control.run("findings");
+  const expected = readReviewResult(control.cwd);
+  assert.equal(expected.status, "done");
+  assert.equal(expected.reviews, 1);
+  assert.equal(expected.map.match(/- T1 — Добавить экспорт/g)?.length, 1);
+  assert.deepEqual(expected.dependencies, [["T2", ["T1"]]]);
+
+  const hook = join(import.meta.dirname, "fixtures/stop-before-approval.cjs");
+  const { cwd, run, read } = createPlan(["--require", hook]);
+  assert.throws(() => run("findings"), { status: 73 });
+  const interrupted = readReviewResult(cwd);
+  assert.equal(interrupted.status, "review");
+  assert.deepEqual(interrupted.dependencies, expected.dependencies);
+  assert.equal(interrupted.map, expected.map);
+  const runId = read("T1").runs.at(-1).runId;
+
+  for (let restart = 0; restart < 2; restart++) {
+    run("findings");
+    assert.equal(read("T1").runs.at(-1).runId, runId);
+    assert.deepEqual(readReviewResult(cwd), expected);
+  }
+});
 
 test("одно ревью добавляет зависимый тикет и сохраняет внешнюю находку в карте", () => {
   const { cwd, add, run, git } = createPlan();

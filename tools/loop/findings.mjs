@@ -16,9 +16,9 @@ function selectTicketFiles(directory, tickets) {
   throw Error("Нет свободного номера тикета");
 }
 
-function addFindingTicket(directory, tickets, sourceId, finding) {
+function addFindingTicket(directory, tickets, sourceId, finding, reviewFinding) {
   const { id, base } = selectTicketFiles(directory, tickets);
-  const state = { id, status: "todo", blockedBy: [sourceId] };
+  const state = { id, status: "todo", blockedBy: [sourceId], reviewFinding };
   const title = id + ". " + finding.split(/\r?\n/, 1)[0];
   const card = `# ${title}
 
@@ -42,9 +42,12 @@ ${finding}
   tickets.set(id, { state, path, title, card });
 }
 
-function appendExternalFindings(directory, sourceId, findings) {
+function appendExternalFindings(directory, sourceId, runId, findings) {
   const path = join(directory, "../backlog.md");
   const card = existsSync(path) ? readFileSync(path, "utf8") : "";
+  const marker = `<!-- loop-review ${runId} -->`;
+  if (card.split("\n").includes(marker)) return;
+
   const heading = "## Находки вне спеки";
   const section = /^##[ \t]+Находки вне спеки[ \t]*$/m.exec(card);
   const entries = findings.map(text => "- " + sourceId + " — " + text.replace(/\r?\n/g, "\n  "));
@@ -54,7 +57,7 @@ function appendExternalFindings(directory, sourceId, findings) {
   let prefix = card.slice(0, end);
   if (prefix && !prefix.endsWith("\n")) prefix += "\n";
   if (!section) prefix += (prefix ? "\n" : "") + heading + "\n";
-  writeFileSync(path, prefix + entries.join("\n") + "\n\n" + card.slice(end));
+  writeFileSync(path, prefix + marker + "\n" + entries.join("\n") + "\n\n" + card.slice(end));
 }
 
 /**
@@ -62,9 +65,18 @@ function appendExternalFindings(directory, sourceId, findings) {
  * @param {string} directory
  * @param {Map<string, import("./plan.mjs").Ticket>} tickets
  * @param {string} sourceId
+ * @param {string} runId Идентификатор сохранённого ответа ревьюера.
  * @param {{inScope: string[], outOfScope: string[]}} review Неблокирующие находки.
  */
-export function saveReviewFindings(directory, tickets, sourceId, { inScope, outOfScope }) {
-  for (const finding of inScope) addFindingTicket(directory, tickets, sourceId, finding);
-  if (outOfScope.length) appendExternalFindings(directory, sourceId, outOfScope);
+export function saveReviewFindings(directory, tickets, sourceId, runId, { inScope, outOfScope }) {
+  const saved = new Set();
+  for (const { state } of tickets.values()) {
+    if (state.reviewFinding?.runId === runId) saved.add(state.reviewFinding.index);
+  }
+  for (const [index, finding] of inScope.entries()) {
+    if (!saved.has(index)) {
+      addFindingTicket(directory, tickets, sourceId, finding, { runId, index });
+    }
+  }
+  if (outOfScope.length) appendExternalFindings(directory, sourceId, runId, outOfScope);
 }

@@ -68,7 +68,7 @@ async function processAgentRun(directory, ticket, run, prompt, tickets) {
       checkResolution(directory, state, run);
     }
     if (run.role === "reviewer" && reply.status !== "blocked") {
-      saveReviewFindings(directory, tickets, state.id, reply);
+      saveReviewFindings(directory, tickets, state.id, run.runId, reply);
     }
   } catch (error) {
     run.result = error.message;

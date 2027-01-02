@@ -31,6 +31,8 @@ import { join } from "node:path";
  * @property {string} id
  * @property {string} status
  * @property {string[]} blockedBy
+ * @property {{runId: string, index: number}} [reviewFinding] Только для тикета из ревью.
+ * Индекс в inScope отличает находки с одинаковым текстом в одном ответе.
  * @property {string} [startedAt] Время назначения первого исполнителя.
  * @property {{branch: string, path: string}} [workspace] Создаётся перед назначением.
  * @property {AgentRun[]} [runs] История с момента первого запуска.
