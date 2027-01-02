@@ -53,7 +53,7 @@ if (ticket.fixFor) {
   if (DECISION === "needs-fixes") reply = { status: "blocked", reason: "Нет доступа" };
 } else if (ticket.status === "in-progress") {
   fs.writeFileSync(ROOT + "/initial-" + id, JSON.stringify(ticket));
-  fs.writeFileSync(id, "change");
+  if (DECISION !== "empty") fs.writeFileSync(id, "change");
   if (DECISION === "early") prepareBase(id);
   reply = { status: "ready-for-review", result: "implemented" };
 } else if (ticket.status === "conflict") {
@@ -73,7 +73,7 @@ if (ticket.fixFor) {
   if (DECISION === "unknown") process.exit(0);
   const { base, candidate } = run;
   if (ticket.status !== "review" || !run.runId || git("rev-parse", "HEAD") !== candidate ||
-      git("diff", "--name-only", base, candidate) !== id ||
+      git("diff", "--name-only", base, candidate) !== (DECISION === "empty" ? "" : id) ||
       ![base, candidate, "code-review", "spec-marker", "card-marker"].every(s => prompt.includes(s))) {
     throw Error("Некорректное поручение ревьюеру");
   }
@@ -84,7 +84,7 @@ if (ticket.fixFor) {
       fs.readFileSync(id, "utf8") === "resolved" && git("rev-parse", process.env.TASK_REF) !== base) {
     throw Error("База обновлена до ревью разрешения");
   }
-  const status = ["move", "early", "late"].includes(DECISION) ? "approved" : DECISION;
+  const status = ["move", "early", "late", "empty"].includes(DECISION) ? "approved" : DECISION;
   reply = { status, result: "reviewed" };
   if (DECISION === "needs-fixes") reply.blockingFindings = ["first"];
   if (DECISION === "fixes") {

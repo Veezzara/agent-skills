@@ -9,14 +9,24 @@ import { join } from "node:path";
 const task = "refs/heads/codex/loop/sample";
 const cli = join(import.meta.dirname, "cli.mjs");
 
-// Сдвигаем ветку между сохранением approved и настоящим git update-ref.
-function installBaseChange(cwd) {
+// Вмешиваемся только в update-ref ветки задачи после сохранения approved.
+function installUpdateHook(cwd) {
   const wrapper = `#!/bin/sh
 export PATH="$ORIGINAL_PATH"
-if [ "$1" = update-ref ] && [ "$2" = "$TASK_REF" ] && [ ! -e "$ROOT/moved" ]; then
-  grep -Eq '"status":[[:space:]]*"approved"' "$ROOT/sample/tickets/T1.json" || exit 1
-  git update-ref "$2" "$(cat "$ROOT/parallel")" "$4" || exit 1
-  touch "$ROOT/moved"
+if [ "$1" = update-ref ] && [ "$2" = "$TASK_REF" ]; then
+  if [ -f "$ROOT/parallel" ] && [ ! -e "$ROOT/moved" ]; then
+    grep -Eq '"status":[[:space:]]*"approved"' "$ROOT/sample/tickets/T1.json" || exit 1
+    git update-ref "$2" "$(cat "$ROOT/parallel")" "$4" || exit 1
+    touch "$ROOT/moved"
+    exec git "$@"
+  fi
+  if [ -s "$ROOT/stop" ]; then
+    if [ "$(cat "$ROOT/stop")" = after ]; then
+      git "$@" || exit 1
+    fi
+    kill -KILL "$PPID"
+    exit 0
+  fi
 fi
 exec git "$@"
 `;
@@ -43,7 +53,9 @@ function createPlan(nodeOptions = []) {
   add("T1");
   const read = id => JSON.parse(readFileSync(join(directory, id + ".json")));
   function run(decision, ...options) {
-    if (["move", "late"].includes(decision)) installBaseChange(cwd);
+    if (["move", "late"].includes(decision) || existsSync(join(cwd, "stop"))) {
+      installUpdateHook(cwd);
+    }
     const args = options.length ? options : ["codex"];
     execFileSync(process.execPath, [...nodeOptions, cli, directory, ...args], {
       cwd, timeout: 15000,
@@ -56,6 +68,82 @@ function createPlan(nodeOptions = []) {
   }
   return { cwd, run, git, add, read };
 }
+
+for (const decision of ["approved", "move"]) {
+  test("Loop восстанавливает done при остановке сразу после update-ref — " + decision, () => {
+    const { cwd, add, run, read, git } = createPlan();
+    add("T2", ["T1"]);
+    const stop = join(cwd, "stop");
+    writeFileSync(stop, "after");
+    assert.throws(() => run(decision), { signal: "SIGKILL" });
+    const interrupted = read("T1");
+    assert.equal(interrupted.status, "approved");
+    const merged = git("rev-parse", task);
+    assert.equal(git("rev-parse", merged + "^2"), interrupted.runs.at(-1).head);
+    const next = git("commit-tree", merged + "^{tree}", "-p", merged, "-m", "later");
+    git("update-ref", task, next, merged);
+
+    writeFileSync(stop, "");
+    const recovered = run("approved");
+    assert.equal(recovered.status, "done");
+    assert.deepEqual(recovered.runs, interrupted.runs);
+    assert.equal(read("T2").status, "done");
+    assert.equal(git("rev-parse", task + "^"), next);
+  });
+}
+
+test("запоздалый update-ref после стартовой сверки не дублирует слияние", () => {
+  const { cwd, add, run, read, git } = createPlan();
+  add("T2", ["T1"]);
+  const stop = join(cwd, "stop");
+  writeFileSync(stop, "before");
+  assert.throws(() => run("approved"), { signal: "SIGKILL" });
+  const interrupted = read("T1");
+  assert.equal(interrupted.status, "approved");
+  const { base, candidate } = interrupted.runs.at(-1);
+  assert.equal(git("rev-parse", task), base);
+
+  // Обёртка применит прежний candidate непосредственно перед повторным CAS.
+  writeFileSync(join(cwd, "parallel"), candidate);
+  writeFileSync(stop, "");
+  const recovered = run("approved");
+  assert.equal(recovered.status, "done");
+  const dependent = read("T2");
+  assert.equal(dependent.status, "done");
+  assert.equal(git("rev-parse", dependent.workspace.branch + "^"), candidate);
+  assert.deepEqual(recovered.runs, interrupted.runs);
+});
+
+test("до update-ref подготовленный коммит не завершает тикет", () => {
+  const { cwd, run, read, git } = createPlan();
+  const stop = join(cwd, "stop");
+  writeFileSync(stop, "before");
+  assert.throws(() => run("approved"), { signal: "SIGKILL" });
+  const ticket = read("T1");
+  assert.equal(ticket.status, "approved");
+  const review = ticket.runs.at(-1);
+  assert.equal(git("rev-parse", task), review.base);
+  assert.equal(git("cat-file", "-t", review.candidate), "commit");
+  assert.throws(() => run("approved"), { signal: "SIGKILL" });
+  assert.deepEqual(read("T1"), ticket);
+
+  writeFileSync(stop, "");
+  assert.equal(run("approved").status, "done");
+  assert.equal(git("rev-parse", task), review.candidate);
+});
+
+test("повтор пустого обновления после движения базы не создаёт слияние", () => {
+  const { cwd, run, git } = createPlan();
+  const stop = join(cwd, "stop");
+  writeFileSync(stop, "after");
+  assert.throws(() => run("empty"), { signal: "SIGKILL" });
+  const base = git("rev-parse", task);
+  const next = git("commit-tree", base + "^{tree}", "-p", base, "-m", "later");
+  git("update-ref", task, next, base);
+  writeFileSync(stop, "");
+  assert.equal(run("approved").status, "done");
+  assert.equal(git("rev-parse", task), next);
+});
 
 test("Loop вливает проверенный коммит и открывает работу после всех зависимостей", () => {
   const { cwd, add, run, read, git } = createPlan();

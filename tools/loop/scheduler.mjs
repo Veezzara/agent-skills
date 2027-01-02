@@ -26,7 +26,7 @@ function selectNextAction(tickets) {
   for (const ticket of tickets.values()) {
     const { id, status, fixFor } = ticket.state;
     if (fixFor) continue;
-    if (status === "ready-for-review") return ticket;
+    if (status === "approved" || status === "ready-for-review") return ticket;
     if (status === "needs-fixes") {
       const fixes = getFixes(tickets, id);
       if (fixes.length && fixes.every(fix => fix.state.status === "ready-for-review")) {
