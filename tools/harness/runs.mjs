@@ -58,10 +58,19 @@ function isRunning(record) {
  * Полный текст успешного ответа возвращает только result.
  */
 export function readRun(runId, includeText = false) {
+  return readPublishedRun(runId, includeText) ?? { runId, state: "unknown" };
+}
+
+/** До первой публикации возвращает undefined, чтобы Loop мог отложить сверку. */
+export function readPublishedRun(runId, includeText = false) {
   const directory = runDirectory(runId);
+  // Проверяем запускающий процесс до чтения PID — он может выйти сразу после публикации.
+  const launcher = readRecord(directory, "launcher");
+  const starting = launcher?.pid !== process.pid && isRunning(launcher);
   const record = readRecord(directory, "process");
-  const running = isRunning(record);
+  const running = record ? isRunning(record) : starting;
   const result = readRecord(directory, "result");
+  if (!record && !result && !starting) return undefined;
   if (!result) return { runId, state: running ? "running" : "unknown" };
   const { text, ...status } = result;
   return { runId, ...(includeText ? result : status) };
@@ -82,6 +91,7 @@ function reserveRun(runId) {
 
 export async function startRun(runId, harness, command, sessionId) {
   const directory = reserveRun(runId);
+  publishRecord(directory, "launcher", { pid: process.pid, identity: processIdentity(process.pid) });
   // Канал готовности закрывается после публикации PID. От читателя worker не зависит.
   const child = spawn(process.execPath, [worker, directory, harness, sessionId ?? "", ...command], {
     detached: true,

@@ -1,0 +1,30 @@
+const fs = require("node:fs");
+const { syncBuiltinESMExports } = require("node:module");
+const { ROOT, DELAY_RECORD } = process.env;
+
+const rename = fs.renameSync;
+fs.renameSync = (source, target) => {
+  if (target.endsWith("/" + DELAY_RECORD + ".json")) {
+    fs.writeFileSync(ROOT + "/publishing", "");
+    const signal = new Int32Array(new SharedArrayBuffer(4));
+    const deadline = Date.now() + 10000;
+    while (!fs.existsSync(ROOT + "/publish") && Date.now() < deadline) {
+      Atomics.wait(signal, 0, 0, 20);
+    }
+  }
+  return rename(source, target);
+};
+
+// Разрешаем публикацию только после чтения обеих отсутствующих записей.
+const read = fs.readFileSync;
+fs.readFileSync = (path, ...args) => {
+  try {
+    return read(path, ...args);
+  } catch (error) {
+    if (error.code === "ENOENT" && String(path).endsWith("/result.json")) {
+      fs.writeFileSync(ROOT + "/observed", "");
+    }
+    throw error;
+  }
+};
+syncBuiltinESMExports();

@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { readFileSync, existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { readRun } from "../harness/runs.mjs";
+import { readPublishedRun, readRun } from "../harness/runs.mjs";
 import { fileURLToPath } from "node:url";
 
 const harnessCli = fileURLToPath(new URL("../harness/cli.mjs", import.meta.url));
@@ -134,10 +134,16 @@ export async function startAgent(cwd, id, prompt, run) {
 /** @param {import("./plan.mjs").AgentRun} run Заполняем sessionId и отмечаем подтверждённый сбой. */
 export async function observeAgent(run) {
   // Тот же интерфейс status и result, что в CLI harness, без процесса на каждый опрос.
-  while (readRun(run.runId).state === "running") {
+  // Loop мог остановиться ещё до первой записи harness. Без признаков запуска
+  // оставляем назначение для следующей сверки, не занимая слот навсегда.
+  const deadline = Date.now() + 5000;
+  let response;
+  while (true) {
+    response = readPublishedRun(run.runId, true);
+    if (response && response.state !== "running") break;
+    if (!response && Date.now() >= deadline) return undefined;
     await delay(200);
   }
-  const response = readRun(run.runId, true);
   if (response.sessionId) run.sessionId = response.sessionId;
   if (response.state === "error") {
     run.outcome = "error";

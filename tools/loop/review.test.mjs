@@ -331,3 +331,34 @@ test("после сдвига базы конфликт разрешает ис�
     { harness: "opencode", model: "provider/fix" }, { harness: "codex" },
   ]);
 });
+
+for (const decision of ["findings", "fixes"]) {
+  test("Loop восстанавливает пару после записи Markdown — " + decision, () => {
+    const hook = join(import.meta.dirname, "fixtures/stop-after-card.cjs");
+    const { cwd, run, read } = createPlan(["--require", hook]);
+    const directory = join(cwd, "sample/tickets");
+    const blocking = decision === "fixes";
+    const base = join(directory, blocking ? "T3" : "t02-review");
+    assert.throws(() => run(decision), { status: 73 });
+    assert.ok(existsSync(base + ".md"));
+    assert.ok(!existsSync(base + ".json"));
+    const runId = read("T1").runs.at(-1).runId;
+
+    for (let restart = 0; restart < 2; restart++) {
+      const source = run(decision);
+      assert.equal(source.status, "done");
+      assert.equal(source.runs[1].runId, runId);
+      const tickets = readPlan(directory);
+      const ids = blocking ? ["T2", "T3"] : ["T2"];
+      assert.equal(tickets.size, ids.length + 1);
+      for (const [index, id] of ids.entries()) {
+        const { state } = tickets.get(id);
+        assert.deepEqual(state.reviewFinding, { runId, index });
+        assert.equal(state.fixFor, blocking ? "T1" : undefined);
+      }
+      const reviews = readFileSync(join(cwd, "reviews-T1"), "utf8").trim().split("\n");
+      assert.deepEqual(reviews, source.runs.slice(1).map(run => run.runId));
+      assert.equal(reviews.length, blocking ? 2 : 1);
+    }
+  });
+}

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createTicket } from "./plan.mjs";
 
 function selectTicketFiles(directory, tickets) {
   let highest = 0;
@@ -37,9 +38,9 @@ ${finding}
 ## Результат
 `;
   const path = base + ".json";
-  writeFileSync(base + ".md", card, { flag: "wx" });
-  writeFileSync(path, JSON.stringify(state, null, 2) + "\n", { flag: "wx" });
-  tickets.set(id, { state, path, title, card });
+  const ticket = { state, path, title, card };
+  createTicket(ticket);
+  tickets.set(id, ticket);
 }
 
 function appendExternalFindings(directory, sourceId, runId, findings) {

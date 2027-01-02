@@ -1,5 +1,6 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { createTicket } from "./plan.mjs";
 
 export function getFixes(tickets, originalId) {
   return [...tickets.values()].filter(ticket => ticket.state.fixFor === originalId);
@@ -46,8 +47,8 @@ ${finding}
 
 ## Результат
 `;
-    writeFileSync(join(directory, id + ".md"), card, { flag: "wx" });
-    writeFileSync(path, JSON.stringify(state, null, 2) + "\n", { flag: "wx" });
-    tickets.set(id, { state, path, title, card });
+    const ticket = { state, path, title, card };
+    createTicket(ticket);
+    tickets.set(id, ticket);
   }
 }

@@ -71,6 +71,7 @@ async function processAgentRun(directory, ticket, run, prompt, tickets) {
       await startAgent(cwd, state.id, prompt, run);
     }
     reply = await observeAgent(run);
+    if (!reply) return { id: state.id, status: state.status };
     if (state.status === "conflict" && reply.status === "ready-for-review") {
       checkResolution(directory, state, run);
     }
