@@ -122,10 +122,13 @@ export function hasFinishedRun(runId) {
   return state === "success" || state === "error";
 }
 
-/** Ошибку подготовки координатор должен обработать до выбора следующего тикета. */
+/**
+ * Ошибку подготовки координатор должен обработать до выбора следующего тикета.
+ * @returns {Promise<boolean>|false} false, если запуск уже занят другим launcher.
+ */
 export function startAgent(cwd, id, run, getPrompt, recovering) {
   const { runId } = run;
-  if (recovering && isRunReserved(runId)) return;
+  if (recovering && isRunReserved(runId)) return false;
   if (!cwd) throw Error("Нет рабочего каталога для запуска " + runId);
   return launchAgent(cwd, id, run, getPrompt(), recovering);
 }
@@ -139,9 +142,12 @@ async function launchAgent(cwd, id, run, prompt, recovering) {
       ...(run.model ? ["--model", run.model] : []),
       "--title", "Loop " + id, "--", prompt,
     ], { cwd });
+    return true;
   } catch (error) {
     // За время запуска CLI прежний launcher мог выиграть гонку за runId.
-    if (error.stderr?.trim() === "runId уже занят: " + runId && isRunReserved(runId)) return;
+    if (error.stderr?.trim() === "runId уже занят: " + runId && isRunReserved(runId)) {
+      return false;
+    }
     if (error.code !== RunStartError.exitCode && error.syscall !== "spawn " + process.execPath) {
       throw error;
     }
@@ -152,7 +158,7 @@ async function launchAgent(cwd, id, run, prompt, recovering) {
 
 /**
  * @param {import("./plan.mjs").AgentRun} run Заполняем sessionId и отмечаем подтверждённый сбой.
- * @param {() => Promise<void>|undefined} [resume] Только для назначения из предыдущего запуска Loop.
+ * @param {() => Promise<boolean>|false} [resume] Только для назначения из предыдущего запуска Loop.
  */
 export async function observeAgent(run, resume) {
   let response;
@@ -162,8 +168,9 @@ export async function observeAgent(run, resume) {
     // Launcher мог завершиться и после начала наблюдения. До публикации PID
     // блокировка отличает прерванный запуск от медленного старта worker.
     if (!response) {
-      if (resume) await resume();
-      else if (!isRunReserved(run.runId)) {
+      if (resume) {
+        if (await resume()) resume = undefined;
+      } else if (!isRunReserved(run.runId)) {
         throw Error("Нет подтверждения запуска " + run.harness);
       }
     }

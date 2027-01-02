@@ -101,22 +101,31 @@ test("некорректный лимит отклоняется до чтени
   }
 });
 
-test("Loop освобождает план после выхода worker до публикации PID", async () => {
-  const { cwd, env, read, run } = createPlan(1, 1);
-  env.DELAY_RECORD = "exit-worker";
-  env.NODE_OPTIONS = "--require=" + join(import.meta.dirname, "fixtures/delay-process.cjs");
+for (const assignment of ["новое", "восстановленное"]) {
+  test("Loop освобождает план после выхода worker до публикации PID — " + assignment, async () => {
+    const { cwd, env, read, run } = createPlan(1, 1);
+    env.NODE_OPTIONS = "--require=" + join(import.meta.dirname, "fixtures/delay-process.cjs");
+    let savedRunId;
+    if (assignment === "восстановленное") {
+      env.DELAY_RECORD = "assignment";
+      await assert.rejects(run(cli, "tickets", "codex"), { signal: "SIGKILL" });
+      savedRunId = read("T0").runs[0].runId;
+    }
+    env.DELAY_RECORD = "exit-worker";
 
-  assert.equal((await run(cli, "tickets", "codex")).status, "idle");
-  const ticket = read("T0");
-  assert.equal(ticket.status, "blocked");
-  assert.match(ticket.block.reason, /Нет подтверждения запуска codex/);
-  assert.equal(ticket.runs.length, 1);
-  const directory = join(cwd, "agent-skills/harness", ticket.runs[0].runId);
-  assert.ok(existsSync(join(directory, "process.json.tmp")));
-  assert.ok(!existsSync(join(directory, "process.json")));
-  assert.equal(readFileSync(join(cwd, "calls"), "utf8"), "");
-  assert.equal((await run(claim, "tickets")).status, "idle");
-});
+    assert.equal((await run(cli, "tickets", "codex")).status, "idle");
+    const ticket = read("T0");
+    assert.equal(ticket.status, "blocked");
+    assert.match(ticket.block.reason, /Нет подтверждения запуска codex/);
+    assert.equal(ticket.runs.length, 1);
+    if (savedRunId) assert.equal(ticket.runs[0].runId, savedRunId);
+    const directory = join(cwd, "agent-skills/harness", ticket.runs[0].runId);
+    assert.ok(existsSync(join(directory, "process.json.tmp")));
+    assert.ok(!existsSync(join(directory, "process.json")));
+    assert.equal(readFileSync(join(cwd, "calls"), "utf8"), "");
+    assert.equal((await run(claim, "tickets")).status, "idle");
+  });
+}
 
 async function waitUntil(check) {
   for (let i = 0; i < 150; i++) {

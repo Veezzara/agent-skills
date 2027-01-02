@@ -4,8 +4,11 @@ const { ROOT, DELAY_RECORD } = process.env;
 
 const rename = fs.renameSync;
 fs.renameSync = (source, target) => {
-  if (DELAY_RECORD === "exit-worker" && target.endsWith("/process.json")) {
-    process.exit(1);
+  if (DELAY_RECORD === "exit-worker") {
+    if (target.endsWith("/process.json")) process.exit(1);
+    if (target.endsWith("/launcher.json") && fs.existsSync(target)) {
+      throw Error("Повторный запуск launcher для " + target);
+    }
   }
   if (DELAY_RECORD === "interrupt" && target.endsWith("/launcher.json")) {
     rename(source, target);
