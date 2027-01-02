@@ -103,7 +103,11 @@ export function checkReviewWorkspace(directory, path, candidate) {
   }
 }
 
-export function removeReviewWorkspace(directory, path) {
+export function removeReviewWorkspace(directory, { reviewPath: path, candidate }) {
+  // После перезапуска путь из плана может указывать на другую рабочую копию.
+  const trees = git(directory, "worktree", "list", "--porcelain", "-z").split("\0\0");
+  const expected = ["worktree " + realpathSync(path), "HEAD " + candidate, "detached"].join("\0");
+  if (!trees.includes(expected)) throw Error("Не совпадает рабочий каталог ревью");
   git(directory, "worktree", "remove", path);
   rmdirSync(dirname(path));
 }

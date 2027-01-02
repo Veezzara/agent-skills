@@ -12,7 +12,7 @@ test("Loop возобновляет исправления одной ветки
   const active = new Set();
   const starts = [];
 
-  await scheduleTickets(tickets, 3, async ({ state }) => {
+  await scheduleTickets(tickets, 3, [], async ({ state }) => {
     active.add(state.id);
     starts.push([...active]);
     if (state.fixFor) {

@@ -18,7 +18,7 @@ test("находки ждут done источника, новый раздел �
     id: "A", status: "needs-fixes", blockedBy: [],
   }));
   const tickets = readPlan(directory);
-  saveReviewFindings(directory, tickets, "A", {
+  saveReviewFindings(directory, tickets, "A", "run-1", {
     inScope: ["Первое", "Второе"], outOfScope: ["Экспорт", "Импорт"],
   });
   assert.equal(selectAvailableTicket(tickets), undefined);
@@ -29,5 +29,24 @@ test("находки ждут done источника, новый раздел �
     assert.equal(selectAvailableTicket(tickets, id).state.id, id);
   }
   assert.equal(readFileSync(map, "utf8"),
-    "# Задача\n\n## Находки вне спеки\n- A — Экспорт\n- A — Импорт\n\n");
+    "# Задача\n\n## Находки вне спеки\n<!-- loop-review run-1 -->\n- A — Экспорт\n- A — Импорт\n\n");
+});
+
+test("повтор ответа сохраняет только недостающие находки и отличает другое ревью", () => {
+  const root = mkdtempSync(join(tmpdir(), "loop-findings-"));
+  const directory = join(root, "tickets");
+  mkdirSync(directory);
+  const review = { inScope: ["Проверка", "Проверка"], outOfScope: ["Экспорт"] };
+  saveReviewFindings(directory, readPlan(directory), "A", "run-1", {
+    inScope: ["Проверка"], outOfScope: [],
+  });
+  for (const runId of ["run-1", "run-1", "run-2"]) {
+    saveReviewFindings(directory, readPlan(directory), "A", runId, review);
+  }
+  assert.deepEqual([...readPlan(directory).values()].map(ticket => ticket.state.reviewFinding), [
+    { runId: "run-1", index: 0 }, { runId: "run-1", index: 1 },
+    { runId: "run-2", index: 0 }, { runId: "run-2", index: 1 },
+  ]);
+  const map = readFileSync(join(root, "backlog.md"), "utf8");
+  assert.equal(map.match(/- A — Экспорт/g)?.length, 2);
 });

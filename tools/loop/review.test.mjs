@@ -33,7 +33,7 @@ exec git "$@"
   writeFileSync(join(cwd, "git"), wrapper, { mode: 0o755 });
 }
 
-function createPlan() {
+function createPlan(nodeOptions = []) {
   const cwd = mkdtempSync(join(tmpdir(), "loop-review-"));
   const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
@@ -53,7 +53,7 @@ function createPlan() {
   add("T1");
   const read = id => JSON.parse(readFileSync(join(directory, id + ".json")));
   function run(decision, ...options) {
-    return runWithNodeArgs([], decision, ...options);
+    return runWithNodeArgs(nodeOptions, decision, ...options);
   }
   function runWithNodeArgs(nodeArgs, decision, ...options) {
     if (["move", "late"].includes(decision) || existsSync(join(cwd, "stop"))) {
@@ -276,6 +276,60 @@ for (const decision of ["approved", "needs-fixes", "move", "error", "invalid", "
     assert.ok(existsSync(ticket.workspace.path));
   });
 }
+
+function readReviewResult(cwd) {
+  const tickets = readPlan(join(cwd, "sample/tickets"));
+  const source = tickets.get("T1").state;
+  return {
+    status: source.status,
+    decision: source.runs.at(-1).decision,
+    dependencies: [...tickets.values()]
+      .filter(({ state }) => state.id !== "T1")
+      .map(({ state }) => [state.id, state.blockedBy]),
+    map: readFileSync(join(cwd, "sample/backlog.md"), "utf8")
+      .replaceAll(source.runs.at(-1).runId, "<runId>"),
+    reviews: readFileSync(join(cwd, "reviews-T1"), "utf8").trim().split("\n").length,
+  };
+}
+
+test("после записи находок повторный старт даёт результат непрерывного ревью", () => {
+  const control = createPlan();
+  control.run("findings");
+  const expected = readReviewResult(control.cwd);
+  assert.equal(expected.status, "done");
+  assert.equal(expected.reviews, 1);
+  assert.equal(expected.map.match(/- T1 — Добавить экспорт/g)?.length, 1);
+  assert.deepEqual(expected.dependencies, [["T2", ["T1"]]]);
+
+  const hook = join(import.meta.dirname, "fixtures/stop-before-approval.cjs");
+  const { cwd, run, read } = createPlan(["--require", hook]);
+  assert.throws(() => run("findings"), { status: 73 });
+  const interrupted = readReviewResult(cwd);
+  assert.equal(interrupted.status, "review");
+  assert.deepEqual(interrupted.dependencies, expected.dependencies);
+  assert.equal(interrupted.map, expected.map);
+  const runId = read("T1").runs.at(-1).runId;
+
+  for (let restart = 0; restart < 2; restart++) {
+    run("findings");
+    assert.equal(read("T1").runs.at(-1).runId, runId);
+    assert.deepEqual(readReviewResult(cwd), expected);
+  }
+});
+
+test("перезапуск после записи исправлений не дублирует блокирующие находки", () => {
+  const hook = join(import.meta.dirname, "fixtures/stop-before-approval.cjs");
+  const { cwd, run, read } = createPlan(["--require", hook]);
+  assert.throws(() => run("fixes"), { status: 73 });
+  assert.equal(read("T1").status, "review");
+  const directory = join(cwd, "sample/tickets");
+  const ids = () => [...readPlan(directory).keys()].sort();
+  assert.deepEqual(ids(), ["T1", "T2", "T3"]);
+  const ticket = run("fixes");
+  assert.deepEqual(ids(), ["T1", "T2", "T3"]);
+  assert.equal(ticket.status, "done");
+  assert.deepEqual(ticket.runs.slice(1).map(run => run.decision), ["needs-fixes", "approved"]);
+});
 
 test("две блокирующие находки исправляются по очереди до общего ревью и слияния", () => {
   const { cwd, run, git, read } = createPlan();
@@ -527,4 +581,57 @@ test("после сдвига базы конфликт разрешает ис�
     { harness: "opencode", model: "provider/fix" }, { harness: "codex" },
     { harness: "opencode", model: "provider/fix" }, { harness: "codex" },
   ]);
+});
+
+for (const decision of ["findings", "fixes"]) {
+  test("Loop восстанавливает пару после записи Markdown — " + decision, () => {
+    const hook = join(import.meta.dirname, "fixtures/stop-after-card.cjs");
+    const { cwd, run, read } = createPlan(["--require", hook]);
+    const directory = join(cwd, "sample/tickets");
+    const blocking = decision === "fixes";
+    const base = join(directory, blocking ? "T3" : "t02-review");
+    assert.throws(() => run(decision), { status: 73 });
+    assert.ok(existsSync(base + ".md"));
+    assert.ok(!existsSync(base + ".json"));
+    const runId = read("T1").runs.at(-1).runId;
+
+    for (let restart = 0; restart < 2; restart++) {
+      const source = run(decision);
+      assert.equal(source.status, "done");
+      assert.equal(source.runs[1].runId, runId);
+      const tickets = readPlan(directory);
+      const ids = blocking ? ["T2", "T3"] : ["T2"];
+      assert.equal(tickets.size, ids.length + 1);
+      for (const [index, id] of ids.entries()) {
+        const { state } = tickets.get(id);
+        assert.deepEqual(state.reviewFinding, { runId, index });
+        assert.equal(state.fixFor, blocking ? "T1" : undefined);
+      }
+      const reviews = readFileSync(join(cwd, "reviews-T1"), "utf8").trim().split("\n");
+      assert.deepEqual(reviews, source.runs.slice(1).map(run => run.runId));
+      assert.equal(reviews.length, blocking ? 2 : 1);
+    }
+  });
+}
+
+test("обрыв после маркера и первой находки сохраняет карту до повторного старта", () => {
+  const { cwd, runWithNodeArgs, run, read } = createPlan();
+  const map = join(cwd, "sample/backlog.md");
+  const before = "# Задача\n\n## Находки вне спеки\n- T0 — Архив\n";
+  const after = "## План\nСм. tickets/\n";
+  writeFileSync(map, before + after);
+  const hook = join(import.meta.dirname, "fixtures/stop-during-backlog.cjs");
+  assert.throws(() => runWithNodeArgs(["--require", hook], "findings"), { status: 73 });
+  const interrupted = readFileSync(map, "utf8");
+  const runId = read("T1").runs.at(-1).runId;
+  const expected = before + `<!-- loop-review ${runId} -->\n` +
+    "- T1 — Добавить экспорт\n- T1 — Добавить импорт\n\n" + after;
+
+  for (let restart = 0; restart < 2; restart++) {
+    const source = run("findings");
+    assert.equal(source.status, "done");
+    assert.equal(readReviewResult(cwd).reviews, 1);
+    assert.equal(readFileSync(map, "utf8"), expected);
+  }
+  assert.equal(interrupted, before + after);
 });

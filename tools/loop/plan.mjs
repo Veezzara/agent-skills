@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   closeSync,
@@ -17,6 +18,7 @@ import { join } from "node:path";
  * @property {string} [reviewPath] Отдельный каталог ревью до завершения проверки.
  * @property {string} [base] Версия ветки задачи для ревью или разрешения конфликта.
  * @property {string} [head] Коммит тикета для ревью или разрешения конфликта.
+ * @property {string} [retryOf] runId первой попытки при автоматическом повторе.
  * @property {string} [candidate] Только у ревьюера — проверяемый коммит.
  * @property {{base: string, candidate: string}} [rebuilt] Последняя попытка
  * слияния после сдвига базы. Сохраняется до update-ref, исходное ревью не меняется.
@@ -35,6 +37,8 @@ import { join } from "node:path";
  * @property {string} id
  * @property {string} status
  * @property {string[]} blockedBy
+ * @property {{runId: string, index: number}} [reviewFinding] Только для тикета из ревью.
+ * Индекс в blockingFindings при fixFor, иначе в inScope.
  * @property {string} [fixFor] ID исходного тикета у блокирующего исправления.
  * @property {string} [startedAt] Время назначения первого исполнителя.
  * @property {{branch: string, path: string}} [workspace] У исправлений хранится только в исходном тикете.
@@ -61,6 +65,7 @@ export async function withPlanLock(directory, work) {
     if (lock.error) throw lock.error;
     if (lock.status === 1) return { status: "busy" };
     if (lock.status !== 0) throw Error("Не удалось заблокировать план");
+    restorePendingTickets(directory);
     return await work();
   } finally {
     closeSync(fd);
@@ -70,6 +75,39 @@ export async function withPlanLock(directory, work) {
 function readRegularFile(path) {
   if (!lstatSync(path).isFile()) throw Error("Ожидался обычный файл " + path);
   return readFileSync(path, "utf8");
+}
+
+const pendingSuffix = ".json.loop-pending";
+
+function restorePendingTickets(directory) {
+  for (const name of readdirSync(directory)) {
+    if (!name.endsWith(pendingSuffix)) continue;
+    const base = join(directory, name.slice(0, -pendingSuffix.length));
+    if (!lstatSync(base + ".md", { throwIfNoEntry: false })) continue;
+    if (lstatSync(base + ".json", { throwIfNoEntry: false })) {
+      throw Error("Тикет уже существует " + base);
+    }
+    renameSync(base + pendingSuffix, base + ".json");
+  }
+}
+
+/** Создаёт пару под блокировкой плана. @param {Ticket} ticket */
+export function createTicket({ state, path, card }) {
+  const base = path.slice(0, -".json".length);
+  const cardPath = base + ".md";
+  if (lstatSync(path, { throwIfNoEntry: false }) ||
+      lstatSync(cardPath, { throwIfNoEntry: false })) {
+    throw Error("Тикет уже существует " + base);
+  }
+
+  // До публикации Markdown ответ можно обработать заново. После неё
+  // следующий владелец блокировки завершит запись из готового JSON.
+  const temporary = base + "." + randomUUID();
+  writeFileSync(temporary + ".json.tmp", JSON.stringify(state, null, 2) + "\n", { flag: "wx" });
+  writeFileSync(temporary + ".md.tmp", card, { flag: "wx" });
+  renameSync(temporary + ".json.tmp", base + pendingSuffix);
+  renameSync(temporary + ".md.tmp", cardPath);
+  renameSync(base + pendingSuffix, path);
 }
 
 function findTicketPairs(directory) {

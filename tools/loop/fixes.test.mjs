@@ -17,7 +17,7 @@ test("исправление не подменяет отсутствующую 
     ["T3", { state: { id: "T3", status: "todo", blockedBy: ["T2"] } }],
   ]);
 
-  createFixTickets(tickets, original, ["Замечание ревью"]);
+  createFixTickets(tickets, original, "review-1", ["Замечание ревью"]);
   const [fix] = getFixes(tickets, "T1");
   original.state.status = "done";
   fix.state.status = "done";

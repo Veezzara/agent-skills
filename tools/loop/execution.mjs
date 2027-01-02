@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { readFileSync, existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { readRun, RunStartError } from "../harness/runs.mjs";
+import { isRunReserved, readPublishedRun, readRun, RunStartError } from "../harness/runs.mjs";
 import { fileURLToPath } from "node:url";
 
 const harnessCli = fileURLToPath(new URL("../harness/cli.mjs", import.meta.url));
@@ -117,48 +117,65 @@ function parseReviewerReply(text) {
   throw Error("Нет корректного результата ревьюера");
 }
 
-/** @returns {Promise<ExecutorReply>} */
-export async function runExecutor(state, prompt, run) {
-  return parseExecutorReply(await runAgent(state.workspace.path, state.id, prompt, run));
-}
-
 export function hasFinishedRun(runId) {
   const { state } = readRun(runId);
   return state === "success" || state === "error";
 }
 
-export async function runReviewer(path, id, prompt, run) {
-  return parseReviewerReply(await runAgent(path, id, prompt, run));
+/**
+ * Ошибку подготовки координатор должен обработать до выбора следующего тикета.
+ * @returns {Promise<boolean>|false} false, если запуск уже занят другим launcher.
+ */
+export function startAgent(cwd, id, run, getPrompt, recovering) {
+  const { runId } = run;
+  if (recovering && isRunReserved(runId)) return false;
+  if (!cwd) throw Error("Нет рабочего каталога для запуска " + runId);
+  return launchAgent(cwd, id, run, getPrompt(), recovering);
 }
 
-/** @param {import("./plan.mjs").AgentRun} run Заполняем sessionId и отмечаем подтверждённый сбой. */
-async function runAgent(cwd, id, prompt, run) {
+async function launchAgent(cwd, id, run, prompt, recovering) {
   const { runId, harness } = run;
-  const args = [
-    harnessCli, "run", harness, "--detached", "--run-id", runId,
-    ...(run.model ? ["--model", run.model] : []),
-    "--title", "Loop " + id, "--", prompt,
-  ];
   try {
-    await promisify(execFile)(process.execPath, args, { cwd });
+    await promisify(execFile)(process.execPath, [
+      harnessCli, "run", harness, "--detached", "--run-id", runId,
+      ...(recovering ? ["--recover"] : []),
+      ...(run.model ? ["--model", run.model] : []),
+      "--title", "Loop " + id, "--", prompt,
+    ], { cwd });
+    return true;
   } catch (error) {
-    // Иной выход CLI возможен и после запуска worker.
+    // За время запуска CLI прежний launcher мог выиграть гонку за runId.
+    if (error.stderr?.trim() === "runId уже занят: " + runId && isRunReserved(runId)) {
+      return false;
+    }
     if (error.code !== RunStartError.exitCode && error.syscall !== "spawn " + process.execPath) {
       throw error;
     }
     run.outcome = "error";
     throw Error(harness + ": " + (error.stderr?.trim() || error.message));
   }
-
-  return observeAgent(run);
 }
 
-async function observeAgent(run) {
-  // Тот же интерфейс status и result, что в CLI harness, без процесса на каждый опрос.
-  while (readRun(run.runId).state === "running") {
+/**
+ * @param {import("./plan.mjs").AgentRun} run Заполняем sessionId и отмечаем подтверждённый сбой.
+ * @param {() => Promise<boolean>|false} [resume] Только для назначения из предыдущего запуска Loop.
+ */
+export async function observeAgent(run, resume) {
+  let response;
+  while (true) {
+    response = readPublishedRun(run.runId, true);
+    if (response && response.state !== "running") break;
+    // Launcher мог завершиться и после начала наблюдения. До публикации PID
+    // блокировка отличает прерванный запуск от медленного старта worker.
+    if (!response) {
+      if (resume) {
+        if (await resume()) resume = undefined;
+      } else if (!isRunReserved(run.runId)) {
+        throw Error("Нет подтверждения запуска " + run.harness);
+      }
+    }
     await delay(200);
   }
-  const response = readRun(run.runId, true);
   if (response.sessionId) run.sessionId = response.sessionId;
   if (response.state === "error") {
     run.outcome = "error";
@@ -167,5 +184,7 @@ async function observeAgent(run) {
   if (response.state !== "success") {
     throw Error("Нет подтверждения завершения " + run.harness);
   }
-  return response.text;
+  return run.role === "reviewer"
+    ? parseReviewerReply(response.text)
+    : parseExecutorReply(response.text);
 }

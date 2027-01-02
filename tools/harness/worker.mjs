@@ -26,6 +26,7 @@ function classifyResult({ code, signal }, response) {
 async function executeRun(directory, harness, sessionId, command, ...args) {
   const pid = process.pid;
   publishRecord(directory, "process", { pid, identity: processIdentity(pid), harness });
+  closeSync(4); // Блокировка запуска больше не нужна после публикации PID.
   closeSync(3);
 
   const events = join(directory, "events.jsonl");

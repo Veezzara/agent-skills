@@ -77,6 +77,7 @@ if (DECISION === "blocked") {
   git("add", id);
   reply = { status: "ready-for-review", result: "implemented" };
 } else {
+  fs.appendFileSync(ROOT + "/reviews-" + id, run.runId + "\n");
   fs.writeFileSync(ROOT + "/review-" + id, process.cwd());
   fs.writeFileSync(ROOT + "/prompt-" + id, prompt);
   if (DECISION === "error") process.exit(1);
@@ -112,7 +113,7 @@ if (DECISION === "blocked") {
   }
   if (DECISION === "findings" && id === "T1") {
     reply = { status: "approved", result: "reviewed",
-      inScope: ["R1. Уточнить проверку card-marker"], outOfScope: ["Добавить экспорт"] };
+      inScope: ["R1. Уточнить проверку card-marker"], outOfScope: ["Добавить экспорт", "Добавить импорт"] };
   } else if (DECISION === "findings") {
     reply.status = "approved";
   }
