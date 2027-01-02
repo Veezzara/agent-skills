@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { createTicketWorkspace } from "./git.mjs";
 
 const execute = promisify(execFile);
 const cli = join(import.meta.dirname, "cli.mjs");
@@ -71,9 +72,9 @@ for (const limit of [3, 2, 10]) {
     const paths = new Set();
     for (const id of ids) {
       const { status, workspace, runs } = read(id);
-      assert.equal(status, "needs-fixes");
+      assert.equal(status, "done");
       assert.equal(runs.length, 2);
-      assert.equal(runs[1].decision, "needs-fixes");
+      assert.equal(runs[1].decision, "approved");
       const [attempt] = runs;
       assert.equal(attempt.result, workspace.path);
       assert.equal(attempt.sessionId, "session-" + id);
@@ -111,7 +112,15 @@ for (const finished of [false, true]) {
   test("Перезапуск Loop " + (finished ? "после" : "до") + " завершения исполнителя", async () => {
     const { cwd, env, read, run } = createPlan(10, 1);
     const args = [cli, "tickets", "codex"];
-    // Исправление остаётся в ready-for-review без отдельного ревью.
+    // Второе заблокированное исправление удерживает исходный тикет от повторного ревью.
+    const directory = join(cwd, "tickets");
+    const workspace = createTicketWorkspace(directory, "original");
+    writeFileSync(join(directory, "Busy.json"), JSON.stringify({
+      ...read("Busy"), status: "needs-fixes", workspace,
+    }));
+    writeFileSync(join(directory, "Waiting.json"), JSON.stringify({
+      ...read("Waiting"), status: "blocked", blockedBy: [], fixFor: "Busy",
+    }));
     writeFileSync(join(cwd, "tickets/T0.json"), JSON.stringify({ ...read("T0"), fixFor: "Busy" }));
     const calls = () => readFileSync(join(cwd, "calls"), "utf8");
     const release = () => writeFileSync(join(cwd, "release"), "");
@@ -128,20 +137,25 @@ for (const finished of [false, true]) {
         return status.state === "success";
       });
     }
-    const restart = execute(process.execPath, args, { cwd, env, timeout: 15000 });
+    // Отмечаем захват блокировки самим Loop, чтобы проверка не конкурировала за flock.
     if (!finished) {
-      await waitUntil(function lockedOrExited() {
-        return restart.child.exitCode !== null ||
-          spawnSync("flock", ["-n", "tickets", "true"], { cwd }).status === 1;
-      });
+      env.ORIGINAL_PATH = process.env.PATH;
+      writeFileSync(join(cwd, "flock"), `#!/bin/sh
+PATH="$ORIGINAL_PATH" flock "$@" || exit $?
+touch "$ROOT/locked"
+`, { mode: 0o755 });
+    }
+    const restart = run(...args);
+    if (!finished) {
+      await waitUntil(function locked() { return existsSync(join(cwd, "locked")); });
       release();
     }
-    await restart;
+    assert.equal((await restart).status, "idle");
     const after = read("T0");
     assert.equal(after.status, "ready-for-review");
     assert.equal(after.startedAt, before.startedAt);
     assert.deepEqual(after.runs, [{
-      ...before.runs[0], sessionId: "session-T0", outcome: "success", result: before.workspace.path,
+      ...before.runs[0], sessionId: "session-T0", outcome: "success", result: workspace.path,
     }]);
     await run(...args);
     assert.deepEqual(read("T0"), after);

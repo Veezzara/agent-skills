@@ -12,7 +12,7 @@ function reply(status, result) {
 }
 if (!ticket.runs.at(-1).runId) process.exit(1);
 if (ticket.status === "review") {
-  if (!process.env.PAUSE_REVIEW) return reply("needs-fixes", "Замечание");
+  if (!process.env.PAUSE_REVIEW) return reply("approved", "Проверено");
   fs.appendFileSync(ROOT + "/reviews", process.cwd() + "\n");
   const pause = setInterval(() => {
     if (!fs.existsSync(ROOT + "/finish-review")) return;

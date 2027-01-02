@@ -32,9 +32,10 @@ import { join } from "node:path";
  * @property {string} status
  * @property {string[]} blockedBy
  * @property {{runId: string, index: number}} [reviewFinding] Только для тикета из ревью.
- * Индекс в inScope отличает находки с одинаковым текстом в одном ответе.
+ * Индекс в blockingFindings при fixFor, иначе в inScope.
+ * @property {string} [fixFor] ID исходного тикета у блокирующего исправления.
  * @property {string} [startedAt] Время назначения первого исполнителя.
- * @property {{branch: string, path: string}} [workspace] Создаётся перед назначением.
+ * @property {{branch: string, path: string}} [workspace] У исправлений хранится только в исходном тикете.
  * @property {AgentRun[]} [runs] История с момента первого запуска.
  * @property {{reason: string, resumeStatus: string}} [block] Только при блокировке.
  */

@@ -40,7 +40,7 @@ function commonGitDirectory(path) {
   return realpathSync(git(path, "rev-parse", "--path-format=absolute", "--git-common-dir"));
 }
 
-function checkTicketWorkspace(directory, { workspace, id }) {
+export function checkTicketWorkspace(directory, { workspace, id }) {
   const { path, branch } = workspace;
   if (realpathSync(git(path, "rev-parse", "--show-toplevel")) !== realpathSync(path) ||
       commonGitDirectory(path) !== commonGitDirectory(directory) ||

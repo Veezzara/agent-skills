@@ -71,7 +71,9 @@ function appendExternalFindings(directory, sourceId, runId, findings) {
 export function saveReviewFindings(directory, tickets, sourceId, runId, { inScope, outOfScope }) {
   const saved = new Set();
   for (const { state } of tickets.values()) {
-    if (state.reviewFinding?.runId === runId) saved.add(state.reviewFinding.index);
+    if (!state.fixFor && state.reviewFinding?.runId === runId) {
+      saved.add(state.reviewFinding.index);
+    }
   }
   for (const [index, finding] of inScope.entries()) {
     if (!saved.has(index)) {
