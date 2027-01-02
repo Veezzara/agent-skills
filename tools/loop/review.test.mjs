@@ -53,11 +53,14 @@ function createPlan(nodeOptions = []) {
   add("T1");
   const read = id => JSON.parse(readFileSync(join(directory, id + ".json")));
   function run(decision, ...options) {
+    return runWithNodeArgs(nodeOptions, decision, ...options);
+  }
+  function runWithNodeArgs(nodeArgs, decision, ...options) {
     if (["move", "late"].includes(decision) || existsSync(join(cwd, "stop"))) {
       installUpdateHook(cwd);
     }
     const args = options.length ? options : ["codex"];
-    execFileSync(process.execPath, [...nodeOptions, cli, directory, ...args], {
+    execFileSync(process.execPath, [...nodeArgs, cli, directory, ...args], {
       cwd, timeout: 15000,
       env: {
         ...process.env, ORIGINAL_PATH: process.env.PATH, PATH: cwd + ":" + process.env.PATH,
@@ -66,7 +69,7 @@ function createPlan(nodeOptions = []) {
     });
     return read("T1");
   }
-  return { cwd, run, git, add, read };
+  return { cwd, run, runWithNodeArgs, git, add, read };
 }
 
 for (const decision of ["approved", "move"]) {
@@ -346,6 +349,27 @@ test("две блокирующие находки исправляются по
     assert.match(card, /\[T1\]\(T1\.md\)/);
     assert.ok(card.includes(fix.runs[0].result));
   }
+});
+
+test("Loop завершает частичную запись done для исправлений без повторного слияния", () => {
+  const { runWithNodeArgs, run, read, git } = createPlan();
+  const hook = new URL("./fixtures/stop-after-first-fix.mjs", import.meta.url);
+  assert.throws(() => runWithNodeArgs(["--import", hook.href], "fixes", ...roleOptions), {
+    signal: "SIGKILL",
+  });
+
+  const original = read("T1");
+  assert.equal(original.status, "approved");
+  assert.equal(read("T2").status, "done");
+  assert.equal(read("T3").status, "ready-for-review");
+  const merged = git("rev-parse", task);
+  assert.equal(merged, original.runs.at(-1).candidate);
+
+  run("approved", ...roleOptions);
+  for (const id of ["T1", "T2", "T3"]) {
+    assert.equal(read(id).status, "done", id);
+  }
+  assert.equal(git("rev-parse", task), merged);
 });
 
 test("одно ревью добавляет зависимый тикет и сохраняет внешнюю находку в карте", () => {
