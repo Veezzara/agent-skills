@@ -19,7 +19,8 @@ function selectNextAction(tickets) {
     if (block) continue;
     if (status === "ready-for-review" && !fixFor) return ticket;
     const last = runs?.at(-1);
-    if (last?.stage === status && ["error", "blocked"].includes(last.outcome)) return ticket;
+    if (last?.stage !== status) continue;
+    if (["error", "blocked", "preparation-error"].includes(last.outcome)) return ticket;
   }
   return selectAvailableTicket(tickets);
 }

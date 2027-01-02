@@ -37,6 +37,7 @@ if (DECISION === "blocked") {
   reply = { status: "blocked", reason: "Нужна спецификация" };
 } else if (ticket.status === "in-progress") {
   fs.writeFileSync(ROOT + "/initial-" + id, JSON.stringify(ticket));
+  if (DECISION === "unknown-executor") process.exit(0);
   fs.writeFileSync(id, "change");
   if (["early", "fail-conflict"].includes(DECISION)) prepareBase(id);
   reply = { status: "ready-for-review", result: "implemented" };

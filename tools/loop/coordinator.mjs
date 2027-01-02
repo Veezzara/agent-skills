@@ -44,7 +44,13 @@ async function executeTicket(planDirectory, ticket, harness, ref) {
 
   const context = { harness, role: "executor", stage: "in-progress" };
   return recordAgentRun(ticket, context, run => {
-    const prompt = buildExecutorPrompt(planDirectory, ticket);
+    let prompt;
+    try {
+      prompt = buildExecutorPrompt(planDirectory, ticket);
+    } catch (error) {
+      run.outcome = "preparation-error";
+      throw error;
+    }
     return runExecutor(state, prompt, run);
   }, runId);
 }

@@ -22,7 +22,8 @@ import { join } from "node:path";
  * @property {string} runId
  * @property {string} harness
  * @property {string} [sessionId] Появляется при получении события с ID сессии.
- * @property {"success"|"blocked"|"error"} [outcome] Отсутствует, пока исход неизвестен.
+ * @property {"success"|"blocked"|"error"|"preparation-error"} [outcome] Отсутствует, пока
+ *   исход неизвестен. При preparation-error поручение не подготовлено, harness не запускался.
  * @property {string} [result] Итоговый ответ или причина остановки.
  */
 
