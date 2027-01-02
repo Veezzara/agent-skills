@@ -18,6 +18,8 @@ import { join } from "node:path";
  * @property {string} [base] Версия ветки задачи для ревью или разрешения конфликта.
  * @property {string} [head] Коммит тикета для ревью или разрешения конфликта.
  * @property {string} [candidate] Только у ревьюера — проверяемый коммит.
+ * @property {{base: string, candidate: string}} [rebuilt] Последняя попытка
+ * слияния после сдвига базы. Сохраняется до update-ref, исходное ревью не меняется.
  * @property {"approved"|"needs-fixes"} [decision] При явном решении ревьюера.
  * @property {string} runId
  * @property {string} harness

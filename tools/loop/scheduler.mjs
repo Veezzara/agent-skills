@@ -32,7 +32,7 @@ function selectNextAction(tickets) {
   for (const ticket of tickets.values()) {
     const { id, status, block, fixFor } = ticket.state;
     if (block) continue;
-    if (status === "ready-for-review" && !fixFor) return ticket;
+    if (!fixFor && (status === "approved" || status === "ready-for-review")) return ticket;
     if (!fixFor && status === "needs-fixes") {
       const fixes = getFixes(tickets, id);
       if (fixes.length && fixes.every(fix => fix.state.status === "ready-for-review")) {

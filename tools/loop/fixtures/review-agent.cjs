@@ -64,7 +64,7 @@ if (DECISION === "blocked") {
 } else if (ticket.status === "in-progress") {
   fs.writeFileSync(ROOT + "/initial-" + id, JSON.stringify(ticket));
   if (DECISION === "unknown-executor") process.exit(0);
-  fs.writeFileSync(id, "change");
+  if (DECISION !== "empty") fs.writeFileSync(id, "change");
   if (["early", "fail-conflict"].includes(DECISION)) prepareBase(id);
   reply = { status: "ready-for-review", result: "implemented" };
 } else if (ticket.status === "conflict") {
@@ -84,7 +84,7 @@ if (DECISION === "blocked") {
   const { base, candidate } = run;
   const expectedFiles = ticket.runs.some(attempt => attempt.role === "executor" &&
     attempt.outcome === "error") && DECISION !== "retry"
-    ? id + "\npartial" : id;
+    ? id + "\npartial" : DECISION === "empty" ? "" : id;
   if (ticket.status !== "review" || !run.runId || git("rev-parse", "HEAD") !== candidate ||
       git("diff", "--name-only", base, candidate) !== expectedFiles ||
       ![base, candidate, "code-review", "spec-marker", "card-marker"].every(s => prompt.includes(s))) {
@@ -97,7 +97,7 @@ if (DECISION === "blocked") {
       fs.readFileSync(id, "utf8") === "resolved" && git("rev-parse", process.env.TASK_REF) !== base) {
     throw Error("База обновлена до ревью разрешения");
   }
-  const status = ["move", "early", "late", "retry"].includes(DECISION) || DECISION.startsWith("fail-")
+  const status = ["move", "early", "late", "empty", "retry"].includes(DECISION) || DECISION.startsWith("fail-")
     ? "approved" : DECISION;
   reply = { status, result: "reviewed" };
   if (DECISION === "needs-fixes") reply.blockingFindings = ["first"];

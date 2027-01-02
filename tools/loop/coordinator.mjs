@@ -7,7 +7,7 @@ import { scheduleTickets, selectAvailableTicket } from "./scheduler.mjs";
 import {
   applyMerge, createReviewWorkspace, createTicketWorkspace,
   checkConflictWorkspace, checkResolution, checkReviewWorkspace, checkTicketWorkspace,
-  ensureTaskBranch, prepareConflict, prepareMerge, removeReviewWorkspace,
+  ensureTaskBranch, isMergeApplied, prepareConflict, prepareMerge, removeReviewWorkspace,
 } from "./git.mjs";
 import {
   buildExecutorPrompt, buildReviewerPrompt, hasFinishedRun, runExecutor, runReviewer,
@@ -130,8 +130,7 @@ async function reviewTicket(directory, tickets, ticket, agents, ref) {
     releaseReviewWorkspace(directory, reviewPath, last);
   }
   if (reply.status === "approved") {
-    const fixes = getFixes(tickets, state.id);
-    return mergeApprovedTicket(directory, ref, ticket, last, agents.executor, fixes);
+    return mergeApprovedTicket(directory, tickets, ticket, last, agents.executor, ref);
   }
 }
 
@@ -143,17 +142,38 @@ function releaseReviewWorkspace(directory, path, run) {
   }
 }
 
-function mergeApprovedTicket(directory, ref, ticket, run, executor, fixes) {
+function finishMergedTickets(tickets, ticket) {
+  // Пока исходный тикет approved, перезапуск может завершить запись исправлений.
+  for (const merged of [...getFixes(tickets, ticket.state.id), ticket]) {
+    merged.state.status = "done";
+    saveTicketState(merged);
+  }
+}
+
+function recoverMerges(directory, ref, tickets) {
+  for (const ticket of tickets.values()) {
+    if (ticket.state.status !== "approved") continue;
+    const run = ticket.state.runs?.at(-1);
+    if (run?.role !== "reviewer" || run.decision !== "approved" ||
+        !run.base || !run.head || !run.candidate) {
+      blockTicket(ticket, "Нет данных одобренного слияния");
+      continue;
+    }
+    if (isMergeApplied(directory, ref, run)) finishMergedTickets(tickets, ticket);
+  }
+}
+
+function mergeApprovedTicket(directory, tickets, ticket, run, executor, ref) {
   try {
-    const conflict = applyMerge(directory, ref, ticket.state.id, run);
+    const conflict = applyMerge(directory, ref, ticket.state.id, run, rebuilt => {
+      run.rebuilt = rebuilt;
+      saveTicketState(ticket);
+    });
     if (conflict) return resolveConflict(directory, ticket, executor, conflict);
   } catch (error) {
     return blockTicket(ticket, error.message);
   }
-  for (const merged of [ticket, ...fixes]) {
-    merged.state.status = "done";
-    saveTicketState(merged);
-  }
+  finishMergedTickets(tickets, ticket);
 }
 
 // Продолжаем в занятом слоте планировщика, чтобы не назначить конфликт дважды.
@@ -190,8 +210,12 @@ export function runLoop(planDirectory, agents, concurrency) {
   return withPlanLock(planDirectory, async () => {
     const tickets = readPlan(planDirectory);
     const ref = ensureTaskBranch(planDirectory);
-    await scheduleTickets(tickets, concurrency, ticket => {
+    recoverMerges(planDirectory, ref, tickets);
+    await scheduleTickets(tickets, concurrency, async ticket => {
       const { status, runs } = ticket.state;
+      if (status === "approved") {
+        return mergeApprovedTicket(planDirectory, tickets, ticket, runs.at(-1), agents.executor, ref);
+      }
       if (status === "conflict") {
         return resolveConflict(planDirectory, ticket, agents.executor, runs.at(-1));
       }
