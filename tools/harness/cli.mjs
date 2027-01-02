@@ -39,6 +39,7 @@ function parseRun(args) {
     args: runArgs,
     allowPositionals: true,
     options: {
+      recover: { type: "boolean" },
       detached: { type: "boolean" },
       "run-id": { type: "string" },
       session: { type: "string" },
@@ -79,8 +80,11 @@ async function main() {
 
   const { name, values, command, commandArgs } = parseRun(args);
   if (values.detached) {
-    return print(await startRun(values["run-id"], name, [command, ...commandArgs], values.session));
+    return print(await startRun(
+      values["run-id"], name, [command, ...commandArgs], values.session, values.recover,
+    ));
   }
+  if (values.recover) throw Error("--recover требует --detached");
   if (values["run-id"] !== undefined) throw Error("--run-id требует --detached");
   await runForeground(name, command, commandArgs);
 }

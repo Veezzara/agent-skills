@@ -79,10 +79,11 @@ async function processAgentRun(directory, ticket, run, tickets, recovering = fal
   const cwd = run.role === "reviewer" ? run.reviewPath : (original ?? ticket).state.workspace?.path;
   let reply;
   try {
-    await startAgent(cwd, state.id, run, () => {
+    const start = () => startAgent(cwd, state.id, run, () => {
       return prepareAgentPrompt(directory, ticket, run, original, recovering, prompt);
     }, recovering);
-    reply = await observeAgent(run);
+    await start();
+    reply = await observeAgent(run, recovering ? start : undefined);
     if (state.status === "conflict" && reply.status === "ready-for-review") {
       checkResolution(directory, state, run);
     }

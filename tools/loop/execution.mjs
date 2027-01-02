@@ -127,14 +127,15 @@ export function startAgent(cwd, id, run, getPrompt, recovering) {
   const { runId } = run;
   if (recovering && isRunReserved(runId)) return;
   if (!cwd) throw Error("Нет рабочего каталога для запуска " + runId);
-  return launchAgent(cwd, id, run, getPrompt());
+  return launchAgent(cwd, id, run, getPrompt(), recovering);
 }
 
-async function launchAgent(cwd, id, run, prompt) {
+async function launchAgent(cwd, id, run, prompt, recovering) {
   const { runId, harness } = run;
   try {
     await promisify(execFile)(process.execPath, [
       harnessCli, "run", harness, "--detached", "--run-id", runId,
+      ...(recovering ? ["--recover"] : []),
       ...(run.model ? ["--model", run.model] : []),
       "--title", "Loop " + id, "--", prompt,
     ], { cwd });
@@ -149,15 +150,18 @@ async function launchAgent(cwd, id, run, prompt) {
   }
 }
 
-/** @param {import("./plan.mjs").AgentRun} run Заполняем sessionId и отмечаем подтверждённый сбой. */
-export async function observeAgent(run) {
-  // Тот же интерфейс status и result, что в CLI harness, без процесса на каждый опрос.
-  // После резервирования runId первая запись launcher может задержаться.
-  // Пока её нет, сохраняем слот запуска и продолжаем наблюдение.
+/**
+ * @param {import("./plan.mjs").AgentRun} run Заполняем sessionId и отмечаем подтверждённый сбой.
+ * @param {() => Promise<void>|undefined} [resume] Только для назначения из предыдущего запуска Loop.
+ */
+export async function observeAgent(run, resume) {
   let response;
   while (true) {
     response = readPublishedRun(run.runId, true);
     if (response && response.state !== "running") break;
+    // Launcher мог завершиться и после начала наблюдения. До публикации PID
+    // блокировка отличает прерванный запуск от медленного старта worker.
+    if (!response && resume) await resume();
     await delay(200);
   }
   if (response.sessionId) run.sessionId = response.sessionId;

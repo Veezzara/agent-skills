@@ -113,18 +113,23 @@ for (const stage of [
   "до запуска harness",
   "после смены ветки исправления",
   "до первой записи harness",
+  "после гибели launcher до запуска worker",
   "до публикации PID",
+  "после гибели launcher до публикации PID",
   "до завершения исполнителя",
   "после завершения исполнителя",
 ]) {
   test("Перезапуск Loop " + stage, async () => {
     const detached = stage === "после смены ветки исправления";
     const assigned = detached || stage === "до запуска harness";
+    const interrupted = stage === "после гибели launcher до запуска worker";
+    const orphan = stage === "после гибели launcher до публикации PID";
     const unpublished = stage === "до первой записи harness";
-    const publishing = unpublished || stage === "до публикации PID";
+    const publishing = unpublished || orphan || stage === "до публикации PID";
     const finished = stage === "после завершения исполнителя";
     const { cwd, env, read, run } = createPlan(10, 1);
     const args = [cli, "tickets", "codex"];
+    if (interrupted || orphan) args.push("--concurrency", "1");
     // Второе заблокированное исправление удерживает исходный тикет от повторного ревью.
     const directory = join(cwd, "tickets");
     const workspace = createTicketWorkspace(directory, "original");
@@ -137,21 +142,32 @@ for (const stage of [
     writeFileSync(join(cwd, "tickets/T0.json"), JSON.stringify({ ...read("T0"), fixFor: "Busy" }));
     const calls = () => readFileSync(join(cwd, "calls"), "utf8");
     const release = () => writeFileSync(join(cwd, "release"), "");
-    if (assigned || publishing) {
+    if (assigned || publishing || interrupted) {
       env.DELAY_RECORD = assigned ? "assignment" : unpublished ? "launcher" : "process";
+      if (interrupted) env.DELAY_RECORD = "interrupt";
       env.NODE_OPTIONS = "--require=" + join(import.meta.dirname, "fixtures/delay-process.cjs");
     }
-    const first = execute(process.execPath, args, { cwd, env, timeout: 15000 });
-    if (!assigned) {
+    const options = { cwd, env, timeout: 15000 };
+    const first = interrupted || orphan
+      ? execute("setsid", [process.execPath, ...args], options)
+      : execute(process.execPath, args, options);
+    if (!assigned && !interrupted) {
       await waitUntil(function started() {
         return publishing ? existsSync(join(cwd, "publishing")) : calls().length > 0;
       });
-      first.child.kill("SIGKILL");
+      if (orphan) process.kill(-first.child.pid, "SIGKILL");
+      else first.child.kill("SIGKILL");
     }
     delete env.DELAY_RECORD;
     await assert.rejects(first, { signal: "SIGKILL" });
     const before = read("T0");
     const { runId } = before.runs[0];
+    if (interrupted || orphan) {
+      const directory = join(cwd, "agent-skills/harness", runId);
+      assert.ok(existsSync(join(directory, "launcher.json")));
+      assert.ok(!existsSync(join(directory, "process.json")));
+      assert.equal(calls(), "");
+    }
     if (assigned) {
       assert.equal(calls(), "");
       assert.ok(!existsSync(join(cwd, "agent-skills/harness", runId)));
@@ -192,7 +208,7 @@ touch "$ROOT/locked"
         if (unpublished) {
           // Публикация launcher может занять больше прежнего лимита в пять секунд.
           await delay(6000);
-        } else {
+        } else if (!orphan) {
           const harness = join(import.meta.dirname, "../harness/cli.mjs");
           assert.equal((await run(harness, "status", runId)).state, "running");
         }
@@ -201,6 +217,11 @@ touch "$ROOT/locked"
       release();
     }
     assert.equal((await restart).status, "idle");
+    if (orphan) {
+      const worker = join(cwd, "agent-skills/harness", runId, "process.json");
+      const pid = Number(readFileSync(join(cwd, "publishing"), "utf8"));
+      assert.equal(JSON.parse(readFileSync(worker, "utf8")).pid, pid);
+    }
     const after = read("T0");
     assert.equal(after.status, "ready-for-review");
     assert.equal(after.startedAt, before.startedAt);
