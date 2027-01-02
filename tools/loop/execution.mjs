@@ -161,7 +161,12 @@ export async function observeAgent(run, resume) {
     if (response && response.state !== "running") break;
     // Launcher мог завершиться и после начала наблюдения. До публикации PID
     // блокировка отличает прерванный запуск от медленного старта worker.
-    if (!response && resume) await resume();
+    if (!response) {
+      if (resume) await resume();
+      else if (!isRunReserved(run.runId)) {
+        throw Error("Нет подтверждения запуска " + run.harness);
+      }
+    }
     await delay(200);
   }
   if (response.sessionId) run.sessionId = response.sessionId;
